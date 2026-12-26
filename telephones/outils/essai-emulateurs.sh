@@ -86,6 +86,43 @@ resumer image
 echo "== Réglages demandés par l'ordinateur"
 verifier reglages --secondes 8 --parcours
 
+echo "== Réglages touchés sur le téléphone"
+# Touche l'élément de l'écran dont un attribut a cette valeur.
+toucher() {
+  local serie=$1 attribut=$2 cadre
+  for _ in 1 2 3 4 5; do
+    timeout 30 adb -s "$serie" shell uiautomator dump /data/local/tmp/ecran.xml >/dev/null 2>&1 || true
+    cadre=$(timeout 10 adb -s "$serie" shell cat /data/local/tmp/ecran.xml | tr '>' '\n' | grep -F "$attribut" \
+      | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -1) || true
+    if [ -n "$cadre" ]; then
+      read -r gauche haut droite bas <<<"$cadre"
+      adb -s "$serie" shell input tap $(((gauche + droite) / 2)) $(((haut + bas) / 2))
+      return
+    fi
+    sleep 1
+  done
+  echo "::error::$serie : « $attribut » n'est pas à l'écran"; return 1
+}
+reglages_de() {
+  jq -r --arg id "android:$2" '.telephones[] | select(.id == $id).telephone.etat | "\(.objectif) \(.qualite)"' "$rapport/$1.json"
+}
+essai telephone --secondes 60 &
+attente=$!
+sleep 5
+for serie in "${series[@]}"; do
+  toucher "$serie" 'resource-id="fr.festicam.camera:id/objectif"'
+  toucher "$serie" 'resource-id="fr.festicam.camera:id/qualite"'
+  toucher "$serie" 'text="Basse"'
+done
+wait $attente || { tail -60 "$rapport/telephone.txt"; exit 1; }
+resumer telephone
+for serie in "${series[@]}"; do
+  avant=$(reglages_de reglages "$serie"); apres=$(reglages_de telephone "$serie")
+  echo "$serie : $avant, puis $apres"
+  [ "${avant% *}" != "${apres% *}" ] && [ "${apres#* }" = basse ] \
+    || { echo "::error::$serie : le réglage touché n'est pas arrivé"; exit 1; }
+done
+
 echo "== Application fermée puis rouverte"
 (
   sleep 14
