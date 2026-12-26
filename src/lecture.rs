@@ -1,0 +1,735 @@
+//! Horloge de lecture : quel élément est montré, quand passer au suivant, quoi sauter.
+//!
+//! Ce module ne décode ni n'affiche rien. Il s'appuie sur le trait [`Sources`], que le moteur
+//! réalise avec de vrais médias et que les tests simulent.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use crate::dossier::{Fichier, Genre};
+use crate::modele::{
+    Cadrage, DUREE_TRANSITION_DEFAUT, Dossier, Element, Ordre, Source, Transition,
+};
+
+/// Avance avec laquelle le média suivant est ouvert, pour être prêt à l'heure.
+const AVANCE: f64 = 3.0;
+/// Au-delà de cette attente, un média qui ne s'ouvre pas est considéré comme indisponible.
+const ATTENTE_MAX: f64 = 6.0;
+/// Délai entre deux essais quand aucun élément n'est disponible.
+const DELAI_NOUVEL_ESSAI: f64 = 0.5;
+/// En dessous de ce reste, un fichier de dossier est considéré comme montré en entier.
+const RESTE_NEGLIGEABLE: f64 = 0.05;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Contenu {
+    Camera(String),
+    Image(PathBuf),
+    Video { chemin: PathBuf, son: bool },
+}
+
+/// Un média ouvert pour être montré une fois.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Vue {
+    pub id: u64,
+    pub nom: String,
+    pub contenu: Contenu,
+    pub cadrage: Cadrage,
+    /// Position de départ dans la vidéo.
+    pub depart: f64,
+    /// Temps écoulé depuis que la vue est montrée.
+    pub temps: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Etat {
+    EnPreparation,
+    Prete,
+    /// La vidéo est arrivée à sa fin.
+    Terminee,
+    Indisponible(String),
+}
+
+pub trait Sources {
+    /// Commence à ouvrir le média. Peut être appelée plusieurs fois pour la même vue.
+    fn preparer(&mut self, vue: &Vue);
+    fn etat(&mut self, vue: &Vue) -> Etat;
+    /// Temps restant avant la fin d'une vidéo, s'il est connu.
+    fn reste(&self, vue: &Vue) -> Option<f64>;
+    /// Contenu d'un dossier dans l'ordre de passage ; `None` tant qu'il n'est pas lu.
+    /// `cle` change à chaque passage du dossier : il est donc relu à chaque fois.
+    fn liste(&mut self, cle: u64, dossier: &Dossier) -> Option<Result<Vec<Fichier>, String>>;
+    /// Ferme tout ce qui n'est pas cité.
+    fn conserver(&mut self, vues: &[u64], listes: &[u64]);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Evenement {
+    Saute { element: u64, raison: String },
+    FichierIgnore { element: u64, fichier: String, raison: String },
+    Retabli { element: u64 },
+}
+
+struct DefilementDossier {
+    dossier: Dossier,
+    cadrage: Cadrage,
+    liste: Option<Vec<Fichier>>,
+    position: usize,
+    courante: Option<Vue>,
+    suivante: Option<(usize, Vue)>,
+    /// Temps à rattraper quand la lecture commence au milieu du dossier.
+    decalage: f64,
+    /// Où reprendre, si le passage précédent n'a pas tout montré.
+    reprise: Option<Reprise>,
+    /// Fichiers montrés en entier pendant ce passage.
+    montres: usize,
+}
+
+/// Endroit où un dossier s'est arrêté avant d'avoir tout montré.
+#[derive(Clone)]
+struct Reprise {
+    liste: Vec<Fichier>,
+    position: usize,
+    /// Temps déjà passé dans ce fichier.
+    ecoule: f64,
+}
+
+enum ContenuPassage {
+    Simple(Vue),
+    Dossier(DefilementDossier),
+}
+
+/// Un passage d'un élément à l'écran.
+struct Passage {
+    element: usize,
+    cle: u64,
+    temps: f64,
+    attente: f64,
+    contenu: ContenuPassage,
+}
+
+/// Une transition se déroule pendant le début de l'élément suivant : la durée totale du modèle
+/// reste la somme des durées de ses éléments.
+struct TransitionEnCours {
+    genre: Transition,
+    duree: f64,
+    sortante: Vue,
+    temps: f64,
+}
+
+pub struct Composition<'a> {
+    pub principale: Option<&'a Vue>,
+    /// Vue qui s'en va, genre de transition et avancement de 0 à 1.
+    pub sortante: Option<(&'a Vue, Transition, f64)>,
+}
+
+pub struct Lecteur {
+    elements: Vec<Element>,
+    duree_transition: f64,
+    /// Dossiers inachevés, par élément.
+    reprises: HashMap<u64, Reprise>,
+    en_marche: bool,
+    courant: Option<Passage>,
+    prochain: Option<Passage>,
+    transition: Option<TransitionEnCours>,
+    /// Élément à essayer en premier quand rien n'est affiché.
+    depart: usize,
+    delai: f64,
+    signales: HashMap<u64, String>,
+    fichiers_signales: HashSet<(u64, String)>,
+    evenements: Vec<Evenement>,
+    compteur: u64,
+}
+
+impl Default for Lecteur {
+    fn default() -> Self {
+        Self {
+            elements: Vec::new(),
+            duree_transition: DUREE_TRANSITION_DEFAUT,
+            reprises: HashMap::new(),
+            en_marche: false,
+            courant: None,
+            prochain: None,
+            transition: None,
+            depart: 0,
+            delai: 0.0,
+            signales: HashMap::new(),
+            fichiers_signales: HashSet::new(),
+            evenements: Vec::new(),
+            compteur: 0,
+        }
+    }
+}
+
+impl Lecteur {
+    /// Durée des transitions qui n'ont pas la leur.
+    pub fn definir_duree_transition(&mut self, secondes: f64) {
+        self.duree_transition = secondes;
+    }
+
+    pub fn en_marche(&self) -> bool {
+        self.en_marche
+    }
+
+    pub fn demarrer(&mut self) {
+        self.en_marche = true;
+    }
+
+    pub fn mettre_en_pause(&mut self) {
+        self.en_marche = false;
+        self.transition = None;
+        self.prochain = None;
+    }
+
+    /// Repart de zéro sur le premier élément : début d'une diffusion.
+    pub fn demarrer_du_debut(&mut self) {
+        self.vider();
+        self.reprises.clear();
+        self.signales.clear();
+        self.fichiers_signales.clear();
+        self.en_marche = true;
+    }
+
+    fn vider(&mut self) {
+        self.courant = None;
+        self.prochain = None;
+        self.transition = None;
+        self.depart = 0;
+        self.delai = 0.0;
+    }
+
+    pub fn evenements(&mut self) -> Vec<Evenement> {
+        std::mem::take(&mut self.evenements)
+    }
+
+    pub fn composition(&self) -> Composition<'_> {
+        Composition {
+            principale: self.courant.as_ref().and_then(Passage::vue),
+            sortante: self
+                .transition
+                .as_ref()
+                .map(|t| (&t.sortante, t.genre, (t.temps / t.duree).clamp(0.0, 1.0))),
+        }
+    }
+
+    /// Élément montré, et position dans le modèle en secondes.
+    pub fn position(&self) -> Option<(usize, f64)> {
+        let passage = self.courant.as_ref()?;
+        let avant: f64 = self.elements[..passage.element].iter().map(|e| e.duree).sum();
+        let duree = self.elements[passage.element].duree;
+        Some((passage.element, avant + passage.temps.min(duree)))
+    }
+
+    /// Remplace le modèle sans couper ce qui est affiché quand l'élément montré n'a pas changé.
+    pub fn definir(&mut self, elements: Vec<Element>) {
+        let anciens = std::mem::replace(&mut self.elements, elements);
+        self.prochain = None;
+        self.signales.retain(|id, _| self.elements.iter().any(|e| e.id == *id));
+        // Un dossier dont les réglages ont changé repart de son premier fichier.
+        self.reprises.retain(|id, _| {
+            let source =
+                |liste: &[Element]| liste.iter().find(|e| e.id == *id).map(|e| e.source.clone());
+            source(&self.elements).is_some_and(|s| Some(s) == source(&anciens))
+        });
+        let Some(mut passage) = self.courant.take() else {
+            self.depart = self.depart.min(self.elements.len().saturating_sub(1));
+            return;
+        };
+        let ancien = &anciens[passage.element];
+        match self.elements.iter().position(|e| e.id == ancien.id) {
+            Some(index) if self.elements[index].source == ancien.source => {
+                let element = &self.elements[index];
+                passage.element = index;
+                passage.temps = passage.temps.min(element.duree);
+                passage.definir_cadrage(element.cadrage);
+                self.courant = Some(passage);
+            }
+            Some(index) => self.aller_a(index, passage.temps),
+            None if self.elements.is_empty() => self.vider(),
+            None => self.aller_a(passage.element.min(self.elements.len() - 1), 0.0),
+        }
+    }
+
+    /// Place la tête de lecture dans un élément.
+    pub fn aller_a(&mut self, index: usize, temps: f64) {
+        self.vider();
+        if let Some(element) = self.elements.get(index) {
+            let temps = temps.clamp(0.0, element.duree);
+            self.reprises.remove(&element.id);
+            self.courant = Some(self.nouveau_passage(index, temps));
+            self.depart = index;
+        }
+    }
+
+    pub fn avancer(&mut self, dt: f64, sources: &mut impl Sources) {
+        if self.elements.is_empty() {
+            self.vider();
+        } else if self.en_marche {
+            self.avancer_lecture(dt, sources);
+        } else {
+            self.preparer_arret_sur_image(sources);
+        }
+        let (mut vues, mut listes) = (Vec::new(), Vec::new());
+        vues.extend(self.transition.iter().map(|t| t.sortante.id));
+        for passage in self.courant.iter().chain(&self.prochain) {
+            passage.citer(&mut vues, &mut listes);
+        }
+        sources.conserver(&vues, &listes);
+    }
+
+    fn preparer_arret_sur_image(&mut self, sources: &mut impl Sources) {
+        if self.courant.is_none() {
+            self.aller_a(self.depart, 0.0);
+        }
+        let Some(mut passage) = self.courant.take() else { return };
+        let etat = self.preparer(&mut passage, sources);
+        self.noter(passage.element, &etat);
+        self.courant = Some(passage);
+    }
+
+    fn avancer_lecture(&mut self, dt: f64, sources: &mut impl Sources) {
+        if let Some(transition) = &mut self.transition {
+            transition.temps += dt;
+            transition.sortante.temps += dt;
+            if transition.temps >= transition.duree {
+                self.transition = None;
+            }
+        }
+
+        let Some(mut passage) = self.courant.take() else {
+            self.delai -= dt;
+            if self.delai <= 0.0 {
+                self.chercher_prochain(self.depart, None, dt, sources);
+                match &self.prochain {
+                    Some(_) => self.enchainer(None, 0.0, sources),
+                    None => self.delai = DELAI_NOUVEL_ESSAI,
+                }
+            }
+            return;
+        };
+
+        let duree = self.elements[passage.element].duree;
+        let etat = self.preparer(&mut passage, sources);
+        // Un média pas encore prêt ne consomme pas la durée de l'élément.
+        if etat == Etat::EnPreparation {
+            passage.attente += dt;
+        } else {
+            passage.attente = 0.0;
+            passage.temps += dt;
+            self.defiler(&mut passage, dt, sources);
+        }
+        let perdu = matches!(etat, Etat::Indisponible(_)) || passage.attente > ATTENTE_MAX;
+        let etat = if passage.attente > ATTENTE_MAX {
+            Etat::Indisponible("ne répond pas".into())
+        } else {
+            etat
+        };
+        self.noter(passage.element, &etat);
+
+        let fini = perdu || etat == Etat::Terminee || passage.temps >= duree;
+        let reste = passage
+            .vue_simple()
+            .and_then(|vue| sources.reste(vue))
+            .map_or(duree - passage.temps, |r| r.min(duree - passage.temps));
+        if fini && !perdu {
+            self.retenir(&passage, sources);
+        }
+        if fini || reste < AVANCE {
+            // Un dossier qui se succède à lui-même ne se prépare pas d'avance : il faut d'abord
+            // savoir où il s'arrête.
+            let en_cours = (!fini && passage.vue_simple().is_none()).then_some(passage.element);
+            let suivant = (passage.element + 1) % self.elements.len();
+            self.chercher_prochain(suivant, en_cours, dt, sources);
+        }
+        if !fini {
+            self.courant = Some(passage);
+            return;
+        }
+        let depassement = if perdu { 0.0 } else { (passage.temps - duree).clamp(0.0, dt) };
+        if self.prochain.is_some() {
+            self.enchainer(Some(passage), depassement, sources);
+        } else if perdu {
+            // Plus rien à montrer : écran noir, et nouvel essai régulier.
+            self.depart = (passage.element + 1) % self.elements.len();
+            self.delai = DELAI_NOUVEL_ESSAI;
+        } else {
+            self.courant = Some(passage);
+        }
+    }
+
+    /// Remplace le passage en cours par le prochain s'il est prêt ; sinon garde l'image en place.
+    fn enchainer(&mut self, ancien: Option<Passage>, depassement: f64, sources: &mut impl Sources) {
+        let Some(mut nouveau) = self.prochain.take() else { return };
+        if self.preparer(&mut nouveau, sources) != Etat::Prete {
+            self.prochain = Some(nouveau);
+            self.courant = ancien;
+            return;
+        }
+        nouveau.temps = depassement;
+        if let Some(ancien) = ancien {
+            let element = &self.elements[ancien.element];
+            let genre = element.transition;
+            let duree = element
+                .duree_transition
+                .unwrap_or(self.duree_transition)
+                .min(self.elements[nouveau.element].duree);
+            self.transition = match ancien.en_vue() {
+                Some(sortante) if genre != Transition::Coupe => {
+                    Some(TransitionEnCours { genre, duree, sortante, temps: depassement })
+                }
+                _ => None,
+            };
+        }
+        self.courant = Some(nouveau);
+    }
+
+    /// Ouvre le premier élément disponible à partir de `depart`, en sautant les autres.
+    /// S'arrête sans rien choisir s'il ne reste que l'élément `en_cours`.
+    fn chercher_prochain(
+        &mut self,
+        depart: usize,
+        en_cours: Option<usize>,
+        dt: f64,
+        sources: &mut impl Sources,
+    ) {
+        let nombre = self.elements.len();
+        self.rappeler_camera(depart, sources);
+        let mut index = self.prochain.as_ref().map_or(depart, |p| p.element);
+        for _ in 0..nombre {
+            if en_cours == Some(index) {
+                self.prochain = None;
+                return;
+            }
+            let mut passage = match self.prochain.take() {
+                Some(passage) => passage,
+                None => self.nouveau_passage(index, 0.0),
+            };
+            let mut etat = self.preparer(&mut passage, sources);
+            if etat == Etat::EnPreparation {
+                passage.attente += dt;
+                if passage.attente > ATTENTE_MAX {
+                    etat = Etat::Indisponible("ne répond pas".into());
+                }
+            }
+            self.noter(index, &etat);
+            if !matches!(etat, Etat::Indisponible(_) | Etat::Terminee) {
+                self.prochain = Some(passage);
+                return;
+            }
+            index = (index + 1) % nombre;
+        }
+    }
+
+    /// Une caméra revenue entre-temps reprend son tour, même si l'élément d'après était déjà prêt.
+    fn rappeler_camera(&mut self, depart: usize, sources: &mut impl Sources) {
+        let Some(arret) = self.prochain.as_ref().map(|p| p.element) else { return };
+        let mut index = depart;
+        while index != arret {
+            if matches!(self.elements[index].source, Source::Camera { .. }) {
+                let mut passage = self.nouveau_passage(index, 0.0);
+                let etat = self.preparer(&mut passage, sources);
+                if etat == Etat::Prete {
+                    self.noter(index, &etat);
+                    self.prochain = Some(passage);
+                    return;
+                }
+            }
+            index = (index + 1) % self.elements.len();
+        }
+    }
+
+    /// Note où un dossier s'arrête s'il n'a pas tout montré, pour continuer là à la boucle suivante.
+    fn retenir(&mut self, passage: &Passage, sources: &mut impl Sources) {
+        let ContenuPassage::Dossier(defilement) = &passage.contenu else { return };
+        let id = self.elements[passage.element].id;
+        self.reprises.remove(&id);
+        let (Some(liste), Some(vue)) = (&defilement.liste, &defilement.courante) else { return };
+        let duree = defilement.dossier.duree_fichier(&liste[defilement.position].nom);
+        let ecoule = vue.depart + vue.temps;
+        let reste = sources.reste(vue).map_or(duree - ecoule, |r| r.min(duree - ecoule));
+        let montre = reste <= RESTE_NEGLIGEABLE || sources.etat(vue) == Etat::Terminee;
+        if defilement.montres + usize::from(montre) >= liste.len() {
+            return;
+        }
+        let (position, ecoule) = if montre {
+            ((defilement.position + 1) % liste.len(), 0.0)
+        } else {
+            (defilement.position, ecoule)
+        };
+        self.reprises.insert(id, Reprise { liste: liste.clone(), position, ecoule });
+    }
+
+    /// Signale une seule fois qu'un élément est sauté, puis une fois qu'il est revenu.
+    fn noter(&mut self, index: usize, etat: &Etat) {
+        let element = self.elements[index].id;
+        match etat {
+            Etat::Indisponible(raison) => {
+                if self.signales.get(&element) != Some(raison) {
+                    self.signales.insert(element, raison.clone());
+                    self.evenements.push(Evenement::Saute { element, raison: raison.clone() });
+                }
+            }
+            Etat::Prete => {
+                if self.signales.remove(&element).is_some() {
+                    self.evenements.push(Evenement::Retabli { element });
+                }
+            }
+            Etat::EnPreparation | Etat::Terminee => {}
+        }
+    }
+
+    fn cle(&mut self) -> u64 {
+        self.compteur += 1;
+        self.compteur
+    }
+
+    fn nouveau_passage(&mut self, index: usize, temps: f64) -> Passage {
+        let element = self.elements[index].clone();
+        let cle = self.cle();
+        let simple = |contenu, depart| {
+            ContenuPassage::Simple(Vue {
+                id: cle,
+                nom: element.source.nom(),
+                contenu,
+                cadrage: element.cadrage,
+                depart,
+                temps: 0.0,
+            })
+        };
+        let contenu = match &element.source {
+            Source::Camera { identifiant, .. } => simple(Contenu::Camera(identifiant.clone()), 0.0),
+            Source::Image { chemin } => simple(Contenu::Image(chemin.clone()), 0.0),
+            Source::Video { chemin, son } => {
+                simple(Contenu::Video { chemin: chemin.clone(), son: *son }, temps)
+            }
+            Source::Dossier(dossier) => ContenuPassage::Dossier(DefilementDossier {
+                dossier: dossier.clone(),
+                cadrage: element.cadrage,
+                liste: None,
+                position: 0,
+                courante: None,
+                suivante: None,
+                decalage: temps,
+                reprise: self.reprises.get(&element.id).cloned(),
+                montres: 0,
+            }),
+        };
+        Passage { element: index, cle, temps, attente: 0.0, contenu }
+    }
+
+    fn preparer(&mut self, passage: &mut Passage, sources: &mut impl Sources) -> Etat {
+        let defilement = match &mut passage.contenu {
+            ContenuPassage::Simple(vue) => {
+                sources.preparer(vue);
+                return sources.etat(vue);
+            }
+            ContenuPassage::Dossier(defilement) => defilement,
+        };
+        if defilement.liste.is_none() {
+            match sources.liste(passage.cle, &defilement.dossier) {
+                None => return Etat::EnPreparation,
+                Some(Err(raison)) => return Etat::Indisponible(raison),
+                Some(Ok(liste)) if liste.is_empty() => {
+                    return Etat::Indisponible("dossier vide".into());
+                }
+                Some(Ok(mut liste)) => {
+                    defilement.position = match defilement.reprise.take() {
+                        Some(reprise) => defilement.reprendre(reprise, &mut liste),
+                        None => defilement.rattraper(&liste),
+                    };
+                    defilement.liste = Some(liste);
+                }
+            }
+        }
+        let element = self.elements[passage.element].id;
+        let nombre = defilement.liste.as_ref().map_or(0, Vec::len);
+        for _ in 0..nombre {
+            if defilement.courante.is_none() {
+                let cle = self.cle();
+                let decalage = std::mem::take(&mut defilement.decalage);
+                defilement.courante = Some(defilement.vue(defilement.position, cle, decalage));
+            }
+            let vue = defilement.courante.as_ref().expect("vue créée juste au-dessus");
+            sources.preparer(vue);
+            match sources.etat(vue) {
+                Etat::Indisponible(raison) => {
+                    let fichier = defilement.nom(defilement.position);
+                    if self.fichiers_signales.insert((element, fichier.clone())) {
+                        self.evenements.push(Evenement::FichierIgnore { element, fichier, raison });
+                    }
+                    defilement.courante = None;
+                    defilement.position = (defilement.position + 1) % nombre;
+                }
+                // Dans un dossier, la fin d'une vidéo fait passer au fichier suivant.
+                Etat::Terminee => return Etat::Prete,
+                etat => return etat,
+            }
+        }
+        Etat::Indisponible("aucun fichier lisible dans le dossier".into())
+    }
+
+    /// Fait avancer la vue affichée, et passe au fichier suivant d'un dossier.
+    fn defiler(&mut self, passage: &mut Passage, dt: f64, sources: &mut impl Sources) {
+        let reste_element = self.elements[passage.element].duree - passage.temps;
+        let element = self.elements[passage.element].id;
+        let defilement = match &mut passage.contenu {
+            ContenuPassage::Simple(vue) => {
+                vue.temps += dt;
+                return;
+            }
+            ContenuPassage::Dossier(defilement) => defilement,
+        };
+        let Some(liste) = &defilement.liste else { return };
+        let nombre = liste.len();
+        let duree = defilement.dossier.duree_fichier(&liste[defilement.position].nom);
+        let Some(vue) = &mut defilement.courante else { return };
+        vue.temps += dt;
+        let vue = &*vue;
+        let ecoule = vue.depart + vue.temps;
+        let fini = ecoule >= duree || sources.etat(vue) == Etat::Terminee;
+        let reste = sources.reste(vue).map_or(duree - ecoule, |r| r.min(duree - ecoule));
+        let depassement = (ecoule - duree).clamp(0.0, dt);
+
+        if nombre == 1 && matches!(vue.contenu, Contenu::Image(_)) {
+            return;
+        }
+        // Inutile d'ouvrir un fichier qui n'aura pas le temps d'être montré. La marge évite qu'un
+        // arrondi le fasse apparaître une fraction de seconde à la fin de l'élément.
+        if (reste >= AVANCE && !fini) || reste_element <= reste.max(RESTE_NEGLIGEABLE) {
+            return;
+        }
+        let mut position = defilement.suivante.as_ref().map_or(defilement.position, |(p, _)| *p);
+        for _ in 0..nombre {
+            if defilement.suivante.is_none() {
+                position = (position + 1) % nombre;
+                let cle = self.cle();
+                defilement.suivante = Some((position, defilement.vue(position, cle, 0.0)));
+            }
+            let (_, vue) = defilement.suivante.as_ref().expect("vue créée juste au-dessus");
+            sources.preparer(vue);
+            match sources.etat(vue) {
+                Etat::Indisponible(raison) => {
+                    let (position, _) = defilement.suivante.take().expect("vue présente");
+                    let fichier = defilement.nom(position);
+                    if self.fichiers_signales.insert((element, fichier.clone())) {
+                        self.evenements.push(Evenement::FichierIgnore { element, fichier, raison });
+                    }
+                }
+                Etat::EnPreparation => return,
+                Etat::Prete | Etat::Terminee => {
+                    if fini {
+                        let (position, mut vue) = defilement.suivante.take().expect("vue présente");
+                        vue.temps = depassement;
+                        defilement.position = position;
+                        defilement.montres += 1;
+                        defilement.courante = Some(vue);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl DefilementDossier {
+    fn vue(&self, position: usize, id: u64, depart: f64) -> Vue {
+        let fichier = &self.liste.as_ref().expect("liste lue")[position];
+        let contenu = match fichier.genre {
+            Genre::Image => Contenu::Image(fichier.chemin.clone()),
+            Genre::Video => Contenu::Video {
+                chemin: fichier.chemin.clone(),
+                son: self.dossier.son_fichier(&fichier.nom),
+            },
+        };
+        let (depart, temps) = match fichier.genre {
+            Genre::Image => (0.0, depart),
+            Genre::Video => (depart, 0.0),
+        };
+        Vue { id, nom: fichier.nom.clone(), contenu, cadrage: self.cadrage, depart, temps }
+    }
+
+    /// Fichier montré après `decalage` secondes ; ne garde que le temps passé dans ce fichier.
+    fn rattraper(&mut self, liste: &[Fichier]) -> usize {
+        let tour: f64 = liste.iter().map(|f| self.dossier.duree_fichier(&f.nom)).sum();
+        self.decalage %= tour;
+        for (position, fichier) in liste.iter().enumerate() {
+            let duree = self.dossier.duree_fichier(&fichier.nom);
+            if self.decalage < duree {
+                return position;
+            }
+            self.decalage -= duree;
+        }
+        0
+    }
+
+    /// Fichier par lequel continuer. Le dossier a pu changer entre-temps : si ce fichier a
+    /// disparu, on prend le premier de ceux qui le suivaient.
+    fn reprendre(&mut self, reprise: Reprise, liste: &mut [Fichier]) -> usize {
+        if self.dossier.ordre == Ordre::Aleatoire {
+            // Le même tirage continue, sinon des fichiers déjà montrés reviendraient avant les
+            // autres. Les nouveaux fichiers passent à la fin.
+            let rang = |f: &Fichier| reprise.liste.iter().position(|a| a.nom == f.nom);
+            liste.sort_by_key(|f| rang(f).unwrap_or(usize::MAX));
+        }
+        for (rang, attendu) in reprise.liste[reprise.position..].iter().enumerate() {
+            if let Some(position) = liste.iter().position(|f| f.nom == attendu.nom) {
+                self.decalage = if rang == 0 { reprise.ecoule } else { 0.0 };
+                return position;
+            }
+        }
+        0
+    }
+
+    fn nom(&self, position: usize) -> String {
+        self.liste.as_ref().map(|liste| liste[position].nom.clone()).unwrap_or_default()
+    }
+}
+
+impl Passage {
+    fn vue(&self) -> Option<&Vue> {
+        match &self.contenu {
+            ContenuPassage::Simple(vue) => Some(vue),
+            ContenuPassage::Dossier(defilement) => defilement.courante.as_ref(),
+        }
+    }
+
+    fn vue_simple(&self) -> Option<&Vue> {
+        match &self.contenu {
+            ContenuPassage::Simple(vue) => Some(vue),
+            ContenuPassage::Dossier(_) => None,
+        }
+    }
+
+    fn en_vue(self) -> Option<Vue> {
+        match self.contenu {
+            ContenuPassage::Simple(vue) => Some(vue),
+            ContenuPassage::Dossier(defilement) => defilement.courante,
+        }
+    }
+
+    fn definir_cadrage(&mut self, cadrage: Cadrage) {
+        match &mut self.contenu {
+            ContenuPassage::Simple(vue) => vue.cadrage = cadrage,
+            ContenuPassage::Dossier(defilement) => {
+                defilement.cadrage = cadrage;
+                defilement.suivante = None;
+                if let Some(vue) = &mut defilement.courante {
+                    vue.cadrage = cadrage;
+                }
+            }
+        }
+    }
+
+    fn citer(&self, vues: &mut Vec<u64>, listes: &mut Vec<u64>) {
+        match &self.contenu {
+            ContenuPassage::Simple(vue) => vues.push(vue.id),
+            ContenuPassage::Dossier(defilement) => {
+                listes.push(self.cle);
+                vues.extend(defilement.courante.iter().map(|v| v.id));
+                vues.extend(defilement.suivante.iter().map(|(_, v)| v.id));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

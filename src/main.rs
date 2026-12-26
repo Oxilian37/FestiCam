@@ -1,7 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod application;
+mod cameras;
+mod dossier;
 mod gpu;
+mod lecture;
+mod medias;
+mod modele;
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(
