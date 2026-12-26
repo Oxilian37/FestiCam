@@ -15,7 +15,7 @@ telephones.liste();                       // téléphones branchés : id, nom, s
 let flux = telephones.ouvrir("android:R58M12ABC"); // marche aussi si le téléphone est absent
 flux.image();                             // dernière image RVBA, en largeur, ou None si absent
 telephones.regler(id, Reglage { rotation: Some(Rotation::R90), ..Default::default() });
-telephones.mettre_a_jour(id);              // ouvre l'écran d'installation sur le téléphone
+telephones.mettre_a_jour(id);             // ouvre l'écran d'installation sur le téléphone
 ```
 
 - `Telephone::id` est l'identité matérielle à enregistrer dans un modèle.
@@ -24,7 +24,10 @@ telephones.mettre_a_jour(id);              // ouvre l'écran d'installation sur 
 - `evenements` annonce `Branche`, `Change`, `Debranche` et `Adb`.
 - `Telephone::mise_a_jour` est vrai quand l'APK livré est plus récent. `mettre_a_jour` envoie
   l'APK et ouvre l'écran d'installation : l'utilisateur confirme sur le téléphone.
-- Aucun appel ne bloque, sauf `Flux::attendre`, qui a un délai.
+- Aucun appel ne bloque, sauf `Flux::attendre`, qui a un délai, et `mettre_a_jour`, le temps
+  d'envoyer l'APK. Dans une fenêtre, lancer `mettre_a_jour` hors du fil d'affichage.
+- `Telephones`, `Flux` et `Reveil` se partagent entre fils : une fenêtre, par exemple une modale,
+  peut garder `Telephones` et lire `liste()`, `ouvrir()`, `regler()` et `mettre_a_jour()`.
 
 ## adb
 

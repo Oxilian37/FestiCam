@@ -379,6 +379,17 @@ fn lancer(nom: &str, travail: impl FnOnce() + Send + 'static) {
     thread::Builder::new().name(nom.into()).spawn(travail).expect("création d'un fil");
 }
 
+#[cfg(test)]
+fn _partageable<T: Send + Sync>() {}
+
+#[cfg(test)]
+#[test]
+fn telephones_et_flux_se_partagent_entre_fils() {
+    _partageable::<Telephones>();
+    _partageable::<Flux>();
+    _partageable::<Reveil>();
+}
+
 /// Tous les téléphones branchés. À créer une fois et à garder pendant la vie du programme.
 pub struct Telephones {
     partage: Arc<Partage>,

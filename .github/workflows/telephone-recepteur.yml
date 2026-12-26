@@ -68,7 +68,8 @@ jobs:
           name: apk-essai
           path: telephones/dist/apk
       - name: Installer Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+        run: outils/installer-rust.sh
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: telephones
@@ -159,7 +160,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxkbcommon-dev dpkg-dev xvfb
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+          outils/installer-rust.sh --component clippy,rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: telephones
@@ -250,7 +251,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Installer Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: outils/installer-rust.sh
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: telephones
