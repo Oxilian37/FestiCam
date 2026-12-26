@@ -119,7 +119,7 @@ struct Interruption {
 
 enum ContenuPassage {
     Simple(Vue),
-    Dossier(DefilementDossier),
+    Dossier(Box<DefilementDossier>),
 }
 
 /// Un passage d'un élément à l'écran.
@@ -174,8 +174,10 @@ pub struct Lecteur {
     releve: Option<Releve>,
     /// Numéro du modèle lu, donné par l'appelant.
     programme: u64,
-    /// Présent en mode manuel, quand une source choisie au clavier est à l'écran.
+    /// Présent en mode manuel.
     interrompu: Option<Box<Interruption>>,
+    /// Le mode manuel commence à la prochaine image.
+    garder: bool,
 }
 
 impl Default for Lecteur {
@@ -196,6 +198,7 @@ impl Default for Lecteur {
             releve: None,
             programme: 0,
             interrompu: None,
+            garder: false,
         }
     }
 }
@@ -262,6 +265,31 @@ impl Lecteur {
             Some(Releve { lecteur: Box::new(lecteur), interrompt: false, immediate, transition });
     }
 
+    /// Passe en mode manuel sans changer l'image : l'élément en cours reste à l'écran jusqu'au
+    /// prochain choix. Une vidéo boucle, un dossier continue de défiler.
+    pub fn garder(&mut self) {
+        self.garder = true;
+    }
+
+    fn garder_l_element(&mut self, sources: &mut impl Sources) {
+        if self.interrompu.is_some() || self.elements.is_empty() {
+            return;
+        }
+        (self.releve, self.prochain) = (None, None);
+        let passage = self.courant.take();
+        self.interrompu = Some(Box::new(self.interrompre(passage.as_ref(), sources)));
+        let rang = passage.as_ref().map_or(self.depart, |p| p.element);
+        let element = Element {
+            duree: f64::INFINITY,
+            transition: Transition::Coupe,
+            ..self.elements[rang].clone()
+        };
+        self.programme = element.id;
+        self.elements = vec![element];
+        self.depart = 0;
+        self.courant = passage.map(|p| Passage { element: 0, ..p });
+    }
+
     /// Montre une source tout de suite et la garde à l'écran. Le modèle en cours est mis de côté.
     /// Une vidéo boucle, un dossier défile sans fin.
     pub fn montrer(&mut self, element: Element, transition: Transition) {
@@ -277,6 +305,7 @@ impl Lecteur {
     /// Quitte le mode manuel : le modèle mis de côté reprend à l'élément interrompu.
     pub fn revenir(&mut self, transition: Transition) {
         self.releve = None;
+        self.garder = false;
         let Some(interruption) = self.interrompu.as_deref().cloned() else { return };
         let Interruption { programme, elements, reprises, rang, temps } = interruption;
         self.preparer_releve(programme, elements, transition, true);
@@ -430,6 +459,9 @@ impl Lecteur {
     }
 
     pub fn avancer(&mut self, dt: f64, sources: &mut impl Sources) {
+        if std::mem::take(&mut self.garder) {
+            self.garder_l_element(sources);
+        }
         if self.elements.is_empty() {
             self.vider();
         } else if self.en_marche {
@@ -676,7 +708,7 @@ impl Lecteur {
             Source::Camera { identifiant, .. } => simple(Contenu::Camera(identifiant.clone()), 0.0),
             Source::Image { chemin } => simple(Contenu::Image(chemin.clone()), 0.0),
             Source::Video { chemin } => simple(Contenu::Video(chemin.clone()), temps),
-            Source::Dossier(dossier) => ContenuPassage::Dossier(DefilementDossier {
+            Source::Dossier(dossier) => ContenuPassage::Dossier(Box::new(DefilementDossier {
                 dossier: dossier.clone(),
                 cadrage: element.cadrage,
                 liste: None,
@@ -686,7 +718,7 @@ impl Lecteur {
                 decalage: temps,
                 reprise: self.reprises.get(&element.id).cloned(),
                 montres: 0,
-            }),
+            })),
         };
         Passage { element: index, cle, temps, attente: 0.0, contenu }
     }

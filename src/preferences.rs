@@ -2,11 +2,25 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::clavier::Raccourci;
 use crate::ecrans::Ecran;
-use crate::modele::{DUREE_TRANSITION_DEFAUT, Transition, borner_transition, ecrire_json};
+use crate::modele::{
+    Cadrage, DUREE_TRANSITION_DEFAUT, Source, Transition, borner_transition, ecrire_json,
+};
+
+/// Source montrée par une touche en mode manuel, avec ses propres réglages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Touche {
+    pub raccourci: Option<Raccourci>,
+    #[serde(flatten)]
+    pub source: Source,
+    #[serde(default)]
+    pub cadrage: Cadrage,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +30,10 @@ pub struct Preferences {
     pub camera_preferee: Option<String>,
     pub transition: Transition,
     pub duree_transition: f64,
+    /// Raccourci du bouton « Passage manuel ».
+    pub raccourci_manuel: Option<Raccourci>,
+    /// Touches du mode manuel, communes à tous les modèles.
+    pub touches: Vec<Touche>,
     /// Nom donné à chaque caméra déjà rencontrée, par identifiant matériel.
     pub cameras: BTreeMap<String, String>,
     /// Images, vidéos et dossiers importés.
@@ -30,16 +48,26 @@ impl Default for Preferences {
             camera_preferee: None,
             transition: Transition::default(),
             duree_transition: DUREE_TRANSITION_DEFAUT,
+            raccourci_manuel: None,
+            touches: Vec::new(),
             cameras: BTreeMap::new(),
             sources: Vec::new(),
         }
     }
 }
 
+static DOSSIER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Range les réglages dans un autre dossier, pour ne pas toucher à ceux de l'utilisateur.
+pub fn utiliser_dossier(dossier: PathBuf) {
+    let _ = DOSSIER.set(dossier);
+}
+
 fn chemin() -> Option<PathBuf> {
-    let dossier = match std::env::var_os("FESTICAM_REGLAGES") {
-        Some(dossier) => PathBuf::from(dossier),
-        None => dirs::config_dir()?.join("FestiCam"),
+    let dossier = match (DOSSIER.get(), std::env::var_os("FESTICAM_REGLAGES")) {
+        (Some(dossier), _) => dossier.clone(),
+        (_, Some(dossier)) => PathBuf::from(dossier),
+        _ => dirs::config_dir()?.join("FestiCam"),
     };
     Some(dossier.join("reglages.json"))
 }
@@ -58,6 +86,9 @@ impl Preferences {
             Self::default()
         });
         preferences.duree_transition = borner_transition(preferences.duree_transition);
+        for touche in &mut preferences.touches {
+            touche.source.borner();
+        }
         preferences
     }
 
@@ -109,6 +140,12 @@ mod tests {
         let mut p = Preferences { duree_transition: 2.5, ..Default::default() };
         p.sources = vec!["/photos".into(), "/photos/été".into(), "/clip.mp4".into()];
         p.nommer(["usb:a".into()]);
+        p.raccourci_manuel = Some(Raccourci::nouveau(egui::Key::F2, egui::Modifiers::NONE));
+        p.touches = vec![Touche {
+            raccourci: Some(Raccourci::nouveau(egui::Key::A, egui::Modifiers::NONE)),
+            source: crate::bibliotheque::source("/photos".as_ref()),
+            cadrage: Cadrage::Rempli,
+        }];
         let texte = serde_json::to_string(&p).unwrap();
         assert_eq!(Preferences::depuis_texte(&texte), p);
     }

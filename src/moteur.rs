@@ -43,6 +43,8 @@ pub enum Commande {
         immediat: bool,
     },
     AnnulerPassage,
+    /// Passe en manuel : l'élément en cours reste au projecteur.
+    Garder,
     /// Mode manuel : montre cette source tout de suite et la garde à l'écran.
     Montrer {
         element: Element,
@@ -71,7 +73,7 @@ pub struct Apercu {
 pub struct EtatCanal {
     pub programme: u64,
     pub en_marche: bool,
-    /// Une source choisie au clavier est à l'écran.
+    /// Mode manuel : la source montrée reste jusqu'au prochain choix.
     pub manuel: bool,
     /// Rang de l'élément montré, et position dans le modèle en secondes.
     pub position: Option<(usize, f64)>,
@@ -315,6 +317,11 @@ impl Fil {
             Commande::AnnulerPassage => {
                 if let Some(antenne) = &mut self.antenne {
                     antenne.lecteur.annuler_releve();
+                }
+            }
+            Commande::Garder => {
+                if let Some(antenne) = &mut self.antenne {
+                    antenne.lecteur.garder();
                 }
             }
             Commande::Montrer { element, transition } => {

@@ -151,6 +151,16 @@ impl Source {
         }
     }
 
+    /// Ramène dans les bornes les durées lues dans un fichier.
+    pub fn borner(&mut self) {
+        if let Self::Dossier(dossier) = self {
+            dossier.intervalle = borner_duree(dossier.intervalle);
+            for reglage in dossier.fichiers.values_mut() {
+                reglage.duree = reglage.duree.map(borner_duree);
+            }
+        }
+    }
+
     /// Vrai si le fichier ou le dossier n'est plus à l'endroit mémorisé.
     pub fn introuvable(&self) -> bool {
         match self {
@@ -256,12 +266,7 @@ impl Modele {
         for element in &mut modele.elements {
             element.duree = borner_duree(element.duree);
             element.duree_transition = element.duree_transition.map(borner_transition);
-            if let Source::Dossier(dossier) = &mut element.source {
-                dossier.intervalle = borner_duree(dossier.intervalle);
-                for reglage in dossier.fichiers.values_mut() {
-                    reglage.duree = reglage.duree.map(borner_duree);
-                }
-            }
+            element.source.borner();
         }
         Ok(modele)
     }

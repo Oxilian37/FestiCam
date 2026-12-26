@@ -1,0 +1,278 @@
+//! Bibliothèque : catégories à gauche, vignettes à droite.
+
+use std::path::PathBuf;
+
+use egui::{Align2, CursorIcon, Sense, Stroke, StrokeKind, Ui, vec2};
+
+use super::style::{self, Groupe};
+use super::{Images, Interface, Modale};
+use crate::bibliotheque::{self, Vignette};
+use crate::modele::Source;
+
+const HAUTEUR_IMAGE: f32 = 66.0;
+const HAUTEUR: f32 = HAUTEUR_IMAGE + 20.0;
+
+/// Ce que l'on fait glisser vers la timeline.
+#[derive(Clone)]
+pub enum Glisse {
+    Source(Source),
+    Element(u64),
+}
+
+struct Tuile {
+    nom: String,
+    detail: String,
+    survol: String,
+    source: Source,
+    texture: Option<super::Image>,
+    illisible: bool,
+}
+
+impl Interface {
+    pub(super) fn sources(&mut self, ui: &mut Ui, images: &Images) {
+        egui::Panel::left("categories")
+            .exact_size(96.0)
+            .resizable(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 8)))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(style::titre("Médias"));
+                ui.add_space(4.0);
+                for groupe in Groupe::TOUS {
+                    let choisi = self.groupe == groupe;
+                    let texte = egui::RichText::new(groupe.nom()).size(12.5);
+                    let texte = if choisi { texte.font(style::gras(12.5)) } else { texte };
+                    let fond = if choisi { style::REMPLI } else { egui::Color32::TRANSPARENT };
+                    let bouton = egui::Button::new(texte)
+                        .fill(fond)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(84.0, 26.0))
+                        .right_text("");
+                    if ui.add(bouton).clicked() {
+                        self.groupe = groupe;
+                    }
+                }
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(8.0))
+            .show(ui, |ui| self.grille(ui, images));
+    }
+
+    fn grille(&mut self, ui: &mut Ui, images: &Images) {
+        ui.horizontal(|ui| {
+            ui.scope(|ui| {
+                let v = &mut ui.visuals_mut().widgets;
+                for etat in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open] {
+                    etat.weak_bg_fill = style::ACCENT;
+                    etat.fg_stroke.color = egui::Color32::WHITE;
+                }
+                ui.menu_button("Importer", |ui| {
+                    if ui.button("Images et vidéos").clicked() {
+                        self.importer(false);
+                    }
+                    if ui.button("Dossiers").clicked() {
+                        self.importer(true);
+                    }
+                });
+            });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.recherche)
+                    .hint_text("Rechercher")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        let tuiles = self.tuiles(images);
+        ui.horizontal(|ui| {
+            ui.label(style::titre(self.groupe.nom()));
+            ui.label(style::discret(tuiles.len().to_string()));
+            if !tuiles.is_empty() && !self.verrouille() {
+                ui.label(style::discret("Glisser une vignette vers la timeline"));
+            }
+        });
+        if tuiles.is_empty() {
+            let texte = match (self.recherche.trim().is_empty(), self.groupe) {
+                (false, _) => "Aucun résultat.",
+                (_, Groupe::Cameras) => "Aucune caméra branchée.",
+                _ => "Rien ici pour l’instant. Importez des fichiers ou un dossier.",
+            };
+            ui.add_space(12.0);
+            ui.label(style::discret(texte));
+            return;
+        }
+        let largeur = ui.available_width() - 10.0;
+        let colonnes = ((largeur / 150.0) as usize).max(3);
+        let cote = (largeur - 8.0 * (colonnes - 1) as f32) / colonnes as f32;
+        let rangees = tuiles.len().div_ceil(colonnes);
+        let mut tuiles = tuiles.into_iter().map(Some).collect::<Vec<_>>();
+        egui::ScrollArea::vertical().auto_shrink(false).id_salt(self.groupe.nom()).show_rows(
+            ui,
+            HAUTEUR,
+            rangees,
+            |ui, visibles| {
+                for rangee in visibles {
+                    ui.horizontal(|ui| {
+                        for tuile in tuiles.iter_mut().skip(rangee * colonnes).take(colonnes) {
+                            if let Some(tuile) = tuile.take() {
+                                self.tuile(ui, tuile, cote);
+                            }
+                        }
+                    });
+                }
+            },
+        );
+    }
+
+    fn tuiles(&mut self, images: &Images) -> Vec<Tuile> {
+        let filtre = self.recherche.trim().to_lowercase();
+        let mut tuiles: Vec<Tuile> = if self.groupe == Groupe::Cameras {
+            self.publication
+                .cameras
+                .iter()
+                .map(|camera| {
+                    let nom = self.preferences.nom_camera(&camera.id).unwrap_or("Caméra");
+                    let detail = match self.publication.etats.get(&camera.id) {
+                        Some(crate::cameras::Etat::Active) => "Live".to_string(),
+                        Some(crate::cameras::Etat::Indisponible(raison)) => raison.clone(),
+                        _ => "Ouverture…".to_string(),
+                    };
+                    Tuile {
+                        nom: nom.to_string(),
+                        detail,
+                        survol: camera.nom_systeme.clone(),
+                        source: Source::Camera {
+                            identifiant: camera.id.clone(),
+                            nom: nom.to_string(),
+                        },
+                        texture: images.cameras.get(&camera.id).copied(),
+                        illisible: false,
+                    }
+                })
+                .collect()
+        } else {
+            let sources: &[PathBuf] = &self.preferences.sources;
+            sources
+                .iter()
+                .map(|chemin| (chemin, bibliotheque::source(chemin)))
+                .filter(|(_, source)| groupe(source) == self.groupe)
+                .map(|(chemin, source)| Tuile {
+                    nom: bibliotheque::nom_affiche(chemin, sources),
+                    detail: String::new(),
+                    survol: chemin.display().to_string(),
+                    source,
+                    texture: None,
+                    illisible: false,
+                })
+                .collect()
+        };
+        tuiles.retain(|tuile| tuile.nom.to_lowercase().contains(&filtre));
+        tuiles
+    }
+
+    /// Texture, détail et lisibilité d'un fichier ou d'un dossier, une fois sa vignette prête.
+    pub(super) fn vignette(
+        &mut self,
+        chemin: &std::path::Path,
+    ) -> (Option<super::Image>, String, bool) {
+        match self.vignettes.demander(chemin) {
+            Vignette::EnCours => (None, "…".into(), false),
+            Vignette::Illisible if !chemin.exists() => (None, "Introuvable".into(), true),
+            Vignette::Illisible => (None, "Illisible".into(), true),
+            Vignette::Prete { texture, duree, fichiers, .. } => {
+                let detail = match (duree, fichiers) {
+                    (Some(duree), _) => style::horloge(duree.round()),
+                    (_, Some(0)) => "Vide".into(),
+                    (_, Some(1)) => "1 fichier".into(),
+                    (_, Some(n)) => format!("{n} fichiers"),
+                    _ => "Image".into(),
+                };
+                let image = texture
+                    .as_ref()
+                    .map(|t| super::Image { texture: t.id(), taille: t.resolution_vec2() });
+                (image, detail, false)
+            }
+        }
+    }
+
+    fn tuile(&mut self, ui: &mut Ui, mut tuile: Tuile, cote: f32) {
+        if let Some(chemin) = tuile.source.chemin().map(std::path::Path::to_path_buf) {
+            (tuile.texture, tuile.detail, tuile.illisible) = self.vignette(&chemin);
+        }
+        let (cadre, reponse) = ui.allocate_exact_size(vec2(cote, HAUTEUR), Sense::click_and_drag());
+        let deplacable = !self.verrouille();
+        if reponse.dragged() && deplacable {
+            reponse.dnd_set_drag_payload(Glisse::Source(tuile.source.clone()));
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if reponse.hovered() && deplacable {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        let mut boite = cadre;
+        boite.set_height(HAUTEUR_IMAGE);
+        let peintre = ui.painter_at(cadre.expand(1.0));
+        peintre.rect_filled(boite, 4.0, style::REMPLI);
+        match tuile.texture {
+            Some(image) => {
+                peintre.rect_filled(boite, 4.0, egui::Color32::BLACK);
+                style::image_entiere(&peintre, image.texture, image.taille, boite.shrink(1.0));
+            }
+            None => {
+                style::pictogramme(&peintre, groupe(&tuile.source), boite.center(), 1.0);
+            }
+        }
+        let actif = reponse.hovered() || reponse.dragged();
+        let bord = if actif { style::ACCENT } else { style::TRAIT };
+        peintre.rect_stroke(boite, 4.0, Stroke::new(1.0, bord), StrokeKind::Inside);
+        let couleur = if tuile.illisible { style::ALERTE } else { style::TEXTE_2 };
+        etiquette(&peintre, boite.right_bottom() - vec2(4.0, 4.0), &tuile.detail, couleur);
+        style::texte_coupe(
+            &peintre,
+            boite.left_bottom() + vec2(1.0, 4.0),
+            &tuile.nom,
+            style::normal(11.5),
+            style::TEXTE,
+            cote,
+        );
+        if reponse.double_clicked()
+            && let Source::Camera { identifiant, .. } = &tuile.source
+        {
+            self.ouvrir_camera(identifiant.clone());
+        }
+        reponse.context_menu(|ui| match &tuile.source {
+            Source::Camera { identifiant, .. } => {
+                if ui.button("Propriétés").clicked() {
+                    self.ouvrir_camera(identifiant.clone());
+                }
+            }
+            source => {
+                if ui.button("Retirer de la bibliothèque").clicked() {
+                    let chemin = source.chemin().map(std::path::Path::to_path_buf);
+                    self.preferences.sources.retain(|s| Some(s) != chemin.as_ref());
+                }
+            }
+        });
+        reponse.on_hover_text(tuile.survol);
+    }
+
+    pub(super) fn ouvrir_camera(&mut self, id: String) {
+        let nom = self.preferences.nom_camera(&id).unwrap_or_default().to_string();
+        self.modale = Some(Modale::Camera { id, nom });
+    }
+}
+
+pub fn groupe(source: &Source) -> Groupe {
+    match source {
+        Source::Camera { .. } => Groupe::Cameras,
+        Source::Image { .. } => Groupe::Images,
+        Source::Video { .. } => Groupe::Videos,
+        Source::Dossier(_) => Groupe::Dossiers,
+    }
+}
+
+fn etiquette(peintre: &egui::Painter, coin: egui::Pos2, texte: &str, couleur: egui::Color32) {
+    if texte.is_empty() {
+        return;
+    }
+    let mise = peintre.layout_no_wrap(texte.into(), style::normal(10.0), couleur);
+    let fond = Align2::RIGHT_BOTTOM.anchor_size(coin, mise.size() + vec2(8.0, 3.0));
+    peintre.rect_filled(fond, 3.0, style::CADRE);
+    peintre.galley(fond.min + vec2(4.0, 1.5), mise, couleur);
+}

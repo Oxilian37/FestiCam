@@ -40,6 +40,7 @@ pub struct Scene {
 /// Une image composée : celle du projecteur, ou celle de l'éditeur.
 pub struct Cible {
     pub taille: (u32, u32),
+    #[cfg(test)]
     texture: wgpu::Texture,
     pub vue: wgpu::TextureView,
 }
@@ -94,7 +95,12 @@ impl Compositeur {
         let taille = (taille.0.max(1), taille.1.max(1));
         let texture = texture(&self.gpu, taille, FORMAT);
         let vue = texture.create_view(&Default::default());
-        Cible { taille, texture, vue }
+        Cible {
+            taille,
+            #[cfg(test)]
+            texture,
+            vue,
+        }
     }
 
     pub fn toile(&self, cle: &Cle) -> Option<(&wgpu::TextureView, (u32, u32))> {

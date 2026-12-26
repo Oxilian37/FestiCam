@@ -741,3 +741,56 @@ fn retour_quand_la_camera_interrompue_a_disparu() {
     banc.pas();
     assert_eq!(banc.a_l_ecran(), "a.png");
 }
+
+#[test]
+fn passage_en_manuel_l_element_en_cours_reste() {
+    let mut banc = Banc::nouveau(vec![video("v.mp4", 4.0), image("b.png", 4.0)]);
+    banc.monde.durees_video.insert("v.mp4".into(), 5.0);
+    banc.derouler(3.0);
+    let avant = banc.lecteur.composition().principale.unwrap().id;
+    banc.lecteur.garder();
+    banc.pas();
+    let vue = banc.lecteur.composition();
+    assert_eq!(vue.principale.unwrap().id, avant, "la même lecture continue, sans coupure");
+    assert!(vue.sortante.is_none() && banc.lecteur.en_manuel());
+    // La vidéo va jusqu'à sa vraie fin, puis boucle.
+    assert_eq!(banc.noms(20.0), ["v.mp4"]);
+    banc.lecteur.revenir(Transition::Coupe);
+    let vu = banc.derouler(3.0);
+    assert_eq!(vu, suite(&[("v.mp4", 1.0), ("b.png", 2.0)]));
+    assert!(!banc.lecteur.en_manuel());
+}
+
+#[test]
+fn passage_en_manuel_pendant_un_dossier() {
+    let mut banc = Banc::nouveau(vec![dossier("d", 2.0, 3.0), image("b.png", 2.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["x.png", "y.png", "z.png"]);
+    banc.derouler(1.0);
+    banc.lecteur.garder();
+    let vu = banc.derouler(7.0);
+    assert_eq!(vu, suite(&[("x.png", 1.0), ("y.png", 2.0), ("z.png", 2.0), ("x.png", 2.0)]));
+    banc.lecteur.montrer(image("m.png", 1.0), Transition::Coupe);
+    banc.derouler(2.0);
+    banc.lecteur.revenir(Transition::Coupe);
+    let vu = banc.derouler(4.0);
+    assert_eq!(vu, suite(&[("x.png", 1.0), ("y.png", 1.0), ("b.png", 2.0)]));
+}
+
+#[test]
+fn passage_en_manuel_pendant_une_camera() {
+    let mut banc = Banc::nouveau(vec![camera("cam1", 2.0), image("b.png", 2.0)]);
+    banc.derouler(1.0);
+    banc.lecteur.garder();
+    assert_eq!(banc.noms(10.0), ["cam1"]);
+    banc.monde.pannes.insert("cam1".into());
+    assert_eq!(banc.noms(10.0), ["cam1"], "sa dernière image reste");
+}
+
+#[test]
+fn aller_retour_immediat_ne_laisse_pas_en_manuel() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 2.0), image("b.png", 2.0)]);
+    banc.derouler(1.0);
+    banc.lecteur.garder();
+    banc.lecteur.revenir(Transition::Coupe);
+    assert_eq!(banc.derouler(2.0), suite(&[("a.png", 1.0), ("b.png", 1.0)]));
+}

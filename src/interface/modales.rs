@@ -1,0 +1,826 @@
+//! Fenêtres de réglage et de choix, posées au-dessus de l'éditeur.
+
+use std::path::Path;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use egui::{Align, ComboBox, Context, Key, Layout, Ui, vec2};
+
+use super::sources::groupe;
+use super::style::Groupe;
+use super::{Action, But, Demande, Interface, Suite, Verification, style};
+use crate::bibliotheque;
+use crate::clavier::Raccourci;
+use crate::dossier;
+use crate::ecrans::{self, Ecran};
+use crate::modele::{
+    Cadrage, DUREE_MAX, DUREE_MIN, DUREE_TRANSITION_MAX, DUREE_TRANSITION_MIN, Dossier, Ordre,
+    ReglageFichier, Source, Transition,
+};
+use crate::preferences::{Preferences, Touche};
+
+const LARGEUR_LIBELLE: f32 = 180.0;
+
+pub enum Modale {
+    NonEnregistre(Suite),
+    /// Éléments dont le fichier ou le dossier n'est plus à sa place.
+    MediasPerdus(Vec<u64>),
+    Verification(Verification),
+    ChoixCamera {
+        verification: Verification,
+        memorisee: String,
+        candidates: Vec<String>,
+        choisie: String,
+    },
+    SansCamera {
+        verification: Verification,
+        memorisee: String,
+    },
+    ChoixEcran {
+        rang: usize,
+    },
+    Camera {
+        id: String,
+        nom: String,
+    },
+    Proprietes(Box<Proprietes>),
+    Parametres(Box<Parametres>),
+}
+
+/// Copie des réglages d'un élément : « Annuler » ne laisse aucune trace.
+pub struct Proprietes {
+    element: u64,
+    source: Source,
+    duree: f64,
+    cadrage: Cadrage,
+    nom_camera: String,
+    fichiers: Option<Fichiers>,
+}
+
+pub struct Parametres {
+    copie: Preferences,
+    /// Touche en cours de choix.
+    ecoute: Option<Cible>,
+    refus: Option<String>,
+    /// Source dont les réglages sont dépliés.
+    ouverte: Option<(usize, Option<Fichiers>)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cible {
+    Manuel,
+    Source(usize),
+}
+
+/// Fichiers d'un dossier, lus en arrière-plan : un disque réseau peut être lent.
+struct Fichiers {
+    attendus: Receiver<Option<Vec<String>>>,
+    noms: Option<Option<Vec<String>>>,
+}
+
+impl Fichiers {
+    fn lire(source: &Source) -> Option<Self> {
+        let Source::Dossier(dossier) = source else { return None };
+        let chemin = dossier.chemin.clone();
+        let (envoi, attendus) = channel();
+        std::thread::spawn(move || {
+            let liste = dossier::lister(&chemin, Ordre::Nom).ok();
+            envoi.send(liste.map(|l| l.into_iter().map(|f| f.nom).collect()))
+        });
+        Some(Self { attendus, noms: None })
+    }
+
+    fn noms(&mut self) -> &Option<Option<Vec<String>>> {
+        if let Ok(noms) = self.attendus.try_recv() {
+            self.noms = Some(noms);
+        }
+        &self.noms
+    }
+}
+
+enum Reponse {
+    Rien,
+    Fermer,
+    Bouton(usize),
+}
+
+/// Fenêtre avec titre, croix et boutons. Le dernier bouton est le principal : Entrée l'actionne.
+fn cadre(
+    ctx: &Context,
+    titre: &str,
+    largeur: f32,
+    boutons: &[&str],
+    clavier: bool,
+    contenu: impl FnOnce(&mut Ui),
+) -> Reponse {
+    let mut reponse = Reponse::Rien;
+    // À lire avant le contenu : un champ qui valide sa saisie avec Entrée perd aussitôt le clavier.
+    let occupe = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || !clavier;
+    let largeur = largeur.min(ctx.content_rect().width() - 32.0);
+    let fond = egui::Frame::new()
+        .fill(style::CADRE)
+        .stroke(egui::Stroke::new(1.0, style::TRAIT))
+        .corner_radius(8);
+    egui::Modal::new(egui::Id::unique("modale")).frame(fond).show(ctx, |ui| {
+        ui.set_width(largeur);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let bande = |hauteur| egui::Frame::new().inner_margin(egui::Margin::symmetric(12, hauteur));
+        bande(8).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if style::bouton_fermer(ui).clicked() {
+                        reponse = Reponse::Fermer;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(style::titre(titre)).truncate());
+                    });
+                });
+            });
+        });
+        trait_(ui);
+        egui::Frame::new().inner_margin(14).show(ui, |ui| {
+            ui.set_width(largeur - 28.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            contenu(ui);
+        });
+        trait_(ui);
+        bande(9).show(ui, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for (rang, texte) in boutons.iter().enumerate().rev() {
+                    let principal = rang + 1 == boutons.len();
+                    let bouton = if principal {
+                        style::bouton_principal(texte)
+                    } else {
+                        egui::Button::new(*texte)
+                    };
+                    if ui.add(bouton).clicked() {
+                        reponse = Reponse::Bouton(rang);
+                    }
+                }
+            });
+        });
+    });
+    if !occupe && matches!(reponse, Reponse::Rien) {
+        let touche = |touche| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, touche));
+        if touche(Key::Escape) {
+            reponse = Reponse::Fermer;
+        } else if touche(Key::Enter) {
+            reponse = Reponse::Bouton(boutons.len() - 1);
+        }
+    }
+    reponse
+}
+
+fn trait_(ui: &mut Ui) {
+    let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(place, 0.0, style::TRAIT);
+}
+
+fn ligne(ui: &mut Ui, libelle: &str, champ: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let taille = vec2(LARGEUR_LIBELLE, 22.0);
+        ui.allocate_ui_with_layout(taille, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(LARGEUR_LIBELLE);
+            ui.add(egui::Label::new(egui::RichText::new(libelle).size(12.5)).truncate());
+        });
+        champ(ui);
+    });
+}
+
+fn aide(ui: &mut Ui, texte: impl Into<String>) {
+    ui.add(egui::Label::new(style::discret(texte)).wrap());
+}
+
+fn liste<T: PartialEq + Clone>(ui: &mut Ui, id: &str, valeur: &mut T, choix: &[(T, String)]) {
+    let actuel = choix.iter().find(|(v, _)| v == valeur).map_or("", |(_, nom)| nom);
+    ComboBox::from_id_salt(id)
+        .width(ui.available_width())
+        .selected_text(actuel)
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (possible, nom) in choix {
+                ui.selectable_value(valeur, possible.clone(), nom);
+            }
+        });
+}
+
+fn champ_cadrage(ui: &mut Ui, id: &str, cadrage: &mut Cadrage) {
+    ligne(ui, "Forme différente de l’écran", |ui| {
+        liste(ui, id, cadrage, &Cadrage::TOUS.map(|c| (c, c.nom().to_string())));
+    });
+}
+
+fn secondes(ui: &mut Ui, valeur: &mut f64) {
+    style::champ_secondes(ui, valeur, DUREE_MIN..=DUREE_MAX);
+    ui.label(style::discret("secondes"));
+}
+
+/// Intervalle, ordre et durées propres à certains fichiers.
+fn reglages_dossier(ui: &mut Ui, dossier: &mut Dossier, fichiers: &mut Option<Fichiers>) {
+    ligne(ui, "Intervalle global", |ui| secondes(ui, &mut dossier.intervalle));
+    ligne(ui, "Ordre", |ui| {
+        liste(ui, "ordre", &mut dossier.ordre, &Ordre::TOUS.map(|o| (o, o.nom().to_string())));
+    });
+    let Some(fichiers) = fichiers else { return };
+    ui.label(style::titre("Exceptions par fichier"));
+    let noms = match fichiers.noms() {
+        None => return aide(ui, "Lecture du dossier…"),
+        Some(None) => return aide(ui, "Dossier introuvable."),
+        Some(Some(noms)) if noms.is_empty() => {
+            return aide(ui, "Ce dossier ne contient ni image ni vidéo.");
+        }
+        Some(Some(noms)) => noms,
+    };
+    egui::ScrollArea::vertical().max_height(170.0).id_salt("fichiers").show_rows(
+        ui,
+        24.0,
+        noms.len(),
+        |ui, visibles| {
+            for nom in &noms[visibles] {
+                ligne(ui, nom, |ui| {
+                    let propre = dossier.fichiers.get(nom).and_then(|r| r.duree);
+                    let mut coche = propre.is_some();
+                    ui.checkbox(&mut coche, "");
+                    match (coche, propre) {
+                        (true, duree) => {
+                            let mut duree = duree.unwrap_or(dossier.intervalle);
+                            secondes(ui, &mut duree);
+                            let reglage = ReglageFichier { duree: Some(duree) };
+                            dossier.fichiers.insert(nom.clone(), reglage);
+                        }
+                        (false, _) => {
+                            dossier.fichiers.remove(nom);
+                            ui.label(style::discret("Intervalle global"));
+                        }
+                    }
+                });
+            }
+        },
+    );
+}
+
+impl Interface {
+    pub(super) fn ouvrir_proprietes(&mut self, id: u64) {
+        let Some(element) = self.element(id).filter(|_| !self.verrouille()) else { return };
+        self.modale = Some(Modale::Proprietes(Box::new(Proprietes {
+            element: id,
+            duree: element.duree,
+            cadrage: element.cadrage,
+            nom_camera: self.nom_element(element),
+            fichiers: Fichiers::lire(&element.source),
+            source: element.source.clone(),
+        })));
+    }
+
+    pub(super) fn ouvrir_parametres(&mut self) {
+        self.modale = Some(Modale::Parametres(Box::new(Parametres {
+            copie: self.preferences.clone(),
+            ecoute: None,
+            refus: None,
+            ouverte: None,
+        })));
+    }
+
+    pub(super) fn modales(&mut self, ctx: &Context) {
+        let Some(modale) = self.modale.take() else { return };
+        // Chaque fenêtre rend celle à montrer ensuite ; une action peut aussi en avoir ouvert une.
+        let suivante = match modale {
+            Modale::NonEnregistre(suite) => self.non_enregistre(ctx, suite),
+            Modale::MediasPerdus(perdus) => self.medias_perdus(ctx, perdus),
+            Modale::Verification(verification) => verification_en_cours(ctx, verification),
+            Modale::ChoixCamera { verification, memorisee, candidates, choisie } => {
+                self.choix_camera(ctx, verification, memorisee, candidates, choisie)
+            }
+            Modale::SansCamera { verification, memorisee } => {
+                self.aucune_camera(ctx, verification, memorisee)
+            }
+            Modale::ChoixEcran { rang } => self.choix_ecran(ctx, rang),
+            Modale::Camera { id, nom } => self.camera(ctx, id, nom),
+            Modale::Proprietes(proprietes) => self.proprietes(ctx, proprietes),
+            Modale::Parametres(parametres) => self.parametres(ctx, parametres),
+        };
+        if suivante.is_some() {
+            self.modale = suivante;
+        }
+    }
+
+    fn non_enregistre(&mut self, ctx: &Context, suite: Suite) -> Option<Modale> {
+        let nom = self.document.modele.nom.clone();
+        let boutons = ["Annuler", "Ne pas enregistrer", "Enregistrer"];
+        match cadre(ctx, "Modifications non enregistrées", 440.0, &boutons, true, |ui| {
+            ui.label(format!("Enregistrer les modifications de « {nom} » ?"));
+        }) {
+            Reponse::Rien => return Some(Modale::NonEnregistre(suite)),
+            Reponse::Bouton(1) => {
+                // Un modèle déjà diffusé reste au projecteur tel qu'il est.
+                self.continuer(suite);
+            }
+            Reponse::Bouton(2) => self.enregistrer(Some(suite)),
+            _ => {}
+        }
+        None
+    }
+
+    fn medias_perdus(&mut self, ctx: &Context, perdus: Vec<u64>) -> Option<Modale> {
+        let lignes: Vec<(u64, String, String)> = perdus
+            .iter()
+            .filter_map(|id| self.element(*id))
+            .map(|e| {
+                let chemin = e.source.chemin().and_then(Path::parent);
+                let dossier = chemin.map(|c| c.display().to_string()).unwrap_or_default();
+                (e.id, e.source.nom(), dossier)
+            })
+            .collect();
+        let mut retrouver = None;
+        let reponse = cadre(ctx, "Médias introuvables", 520.0, &["Continuer"], true, |ui| {
+            aide(
+                ui,
+                "Ces médias ont été déplacés ou supprimés. Indiquez leur nouvel emplacement, sinon \
+                 ils seront sautés.",
+            );
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (id, nom, dossier) in &lignes {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Retrouver…").clicked() {
+                                retrouver = Some(*id);
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(egui::Label::new(style::titre(nom)).truncate());
+                                ui.add(egui::Label::new(style::discret(dossier)).truncate());
+                            });
+                        });
+                    });
+                }
+            });
+        });
+        if let Some(element) = retrouver {
+            self.choisir_fichiers(Demande::Retrouver { element });
+        }
+        matches!(reponse, Reponse::Rien).then_some(Modale::MediasPerdus(perdus))
+    }
+
+    fn choix_camera(
+        &mut self,
+        ctx: &Context,
+        mut verification: Verification,
+        memorisee: String,
+        candidates: Vec<String>,
+        mut choisie: String,
+    ) -> Option<Modale> {
+        let nom =
+            |id: &String| self.preferences.nom_camera(id).unwrap_or("Caméra inconnue").to_string();
+        let choix: Vec<(String, String)> =
+            candidates.iter().map(|id| (id.clone(), nom(id))).collect();
+        match cadre(ctx, "Quelle caméra utiliser ?", 460.0, &["Annuler", "Utiliser"], true, |ui| {
+            aide(ui, format!("« {} » n’est pas disponible.", nom(&memorisee)));
+            for (id, nom) in &choix {
+                ui.radio_value(&mut choisie, id.clone(), nom);
+            }
+        }) {
+            Reponse::Rien => {
+                Some(Modale::ChoixCamera { verification, memorisee, candidates, choisie })
+            }
+            Reponse::Bouton(1) => {
+                verification.choix.insert(memorisee, choisie);
+                Some(Modale::Verification(verification))
+            }
+            _ => None,
+        }
+    }
+
+    fn aucune_camera(
+        &mut self,
+        ctx: &Context,
+        verification: Verification,
+        memorisee: String,
+    ) -> Option<Modale> {
+        let nom = self.preferences.nom_camera(&memorisee).unwrap_or("cette caméra").to_string();
+        let etats: Vec<String> = self
+            .publication
+            .cameras
+            .iter()
+            .filter_map(|c| match self.publication.etats.get(&c.id) {
+                Some(crate::cameras::Etat::Indisponible(raison)) => {
+                    let nom = self.preferences.nom_camera(&c.id).unwrap_or("Caméra");
+                    Some(format!("« {nom} » : {raison}."))
+                }
+                _ => None,
+            })
+            .collect();
+        let boutons = ["Annuler", "Retirer l’élément", "Changer de modèle", "Réessayer"];
+        match cadre(ctx, "Aucune caméra disponible", 500.0, &boutons, true, |ui| {
+            ui.add(
+                egui::Label::new(format!(
+                    "Le modèle utilise « {nom} », et aucune caméra n’est libre. La diffusion n’a \
+                     pas démarré."
+                ))
+                .wrap(),
+            );
+            for etat in &etats {
+                aide(ui, etat);
+            }
+            aide(
+                ui,
+                "Branchez une caméra puis réessayez, changez de modèle, ou retirez l’élément.",
+            );
+        }) {
+            Reponse::Rien => return Some(Modale::SansCamera { verification, memorisee }),
+            Reponse::Bouton(1) => {
+                self.document.modele.elements.retain(|e| {
+                    !matches!(&e.source, Source::Camera { identifiant, .. } if *identifiant == memorisee)
+                });
+                if self.document.modele.elements.is_empty() {
+                    self.message("Le modèle est vide : la diffusion n’a pas démarré.", None);
+                } else {
+                    self.verifier(verification.but);
+                }
+            }
+            Reponse::Bouton(2) => self.demander(Suite::Ouvrir),
+            Reponse::Bouton(3) => self.verifier(verification.but),
+            _ => {}
+        }
+        None
+    }
+
+    fn choix_ecran(&mut self, ctx: &Context, mut rang: usize) -> Option<Modale> {
+        rang = rang.min(self.ecrans.len().saturating_sub(1));
+        let choix: Vec<(usize, String)> =
+            (0..self.ecrans.len()).map(|r| (r, ecrans::libelle(&self.ecrans, r))).collect();
+        let ecran = self.ecrans.get(rang).cloned();
+        let boutons = ["Annuler", "Diffuser"];
+        let reponse = cadre(ctx, "Diffuser sur quel écran ?", 460.0, &boutons, true, |ui| {
+            liste(ui, "ecran", &mut rang, &choix);
+            let choisi = self.ecrans.get(rang);
+            if choisi.is_some()
+                && choisi.map(|e| &e.nom) == self.ecran_editeur.as_ref().map(|e| &e.nom)
+            {
+                aide(
+                    ui,
+                    "C’est l’écran de l’éditeur : la diffusion le recouvrira. Échap l’arrête.",
+                );
+            }
+        });
+        match (reponse, ecran) {
+            (Reponse::Rien, _) => return Some(Modale::ChoixEcran { rang }),
+            (Reponse::Bouton(1), Some(ecran)) => self.verifier(But::Diffuser(ecran)),
+            _ => {}
+        }
+        None
+    }
+
+    /// Nom donné par le système à une caméra branchée.
+    fn identite(&self, id: &str) -> String {
+        let presente = self.publication.cameras.iter().find(|c| c.id == id);
+        presente.map_or("Débranchée".into(), |c| c.nom_systeme.clone())
+    }
+
+    fn renommer_camera(&mut self, id: &str, nom: &str) {
+        let nom = nom.trim();
+        if !nom.is_empty() {
+            self.preferences.cameras.insert(id.to_string(), nom.to_string());
+        }
+    }
+
+    fn camera(&mut self, ctx: &Context, id: String, mut nom: String) -> Option<Modale> {
+        let titre = format!("Propriétés de « {nom} »");
+        let identite = self.identite(&id);
+        match cadre(ctx, &titre, 460.0, &["Annuler", "OK"], true, |ui| {
+            champs_camera(ui, &id, &identite, &mut nom);
+        }) {
+            Reponse::Rien => return Some(Modale::Camera { id, nom }),
+            Reponse::Bouton(1) => self.renommer_camera(&id, &nom),
+            _ => {}
+        }
+        None
+    }
+
+    fn proprietes(&mut self, ctx: &Context, mut p: Box<Proprietes>) -> Option<Modale> {
+        let element = self.element(p.element)?;
+        let titre = format!("Propriétés de « {} »", self.nom_element(element));
+        let camera = match &p.source {
+            Source::Camera { identifiant, .. } => {
+                Some((identifiant.clone(), self.identite(identifiant)))
+            }
+            _ => None,
+        };
+        let largeur = if p.fichiers.is_some() { 520.0 } else { 460.0 };
+        match cadre(ctx, &titre, largeur, &["Annuler", "OK"], true, |ui| {
+            if let Some((id, identite)) = &camera {
+                champs_camera(ui, id, identite, &mut p.nom_camera);
+            }
+            let dossier = matches!(p.source, Source::Dossier(_));
+            let libelle = if dossier { "Durée du dossier" } else { "Durée" };
+            ligne(ui, libelle, |ui| secondes(ui, &mut p.duree));
+            champ_cadrage(ui, "cadrage", &mut p.cadrage);
+            if let Source::Dossier(dossier) = &mut p.source {
+                reglages_dossier(ui, dossier, &mut p.fichiers);
+            }
+        }) {
+            Reponse::Rien => return Some(Modale::Proprietes(p)),
+            Reponse::Bouton(1) => {
+                if let Some((id, _)) = &camera {
+                    self.renommer_camera(id, &p.nom_camera);
+                }
+                if let Some(element) = self.element_mut(p.element) {
+                    element.duree = p.duree;
+                    element.cadrage = p.cadrage;
+                    element.source = p.source;
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn parametres(&mut self, ctx: &Context, mut p: Box<Parametres>) -> Option<Modale> {
+        let ecoute = p.ecoute.is_some();
+        if ecoute {
+            p.ecouter(ctx, |source| self.nom_source(source));
+        }
+        let ecrans = |actuel: &Option<Ecran>| {
+            let mut choix = vec![(None, "Automatique".to_string())];
+            for (rang, ecran) in self.ecrans.iter().enumerate() {
+                choix.push((Some(ecran.clone()), ecrans::libelle(&self.ecrans, rang)));
+            }
+            if let Some(absent) =
+                actuel.as_ref().filter(|e| ecrans::trouver(&self.ecrans, e).is_none())
+            {
+                choix.push((Some(absent.clone()), format!("{} (débranché)", absent.nom)));
+            }
+            choix
+        };
+        // L'écran mémorisé n'a ni position ni rang : on le remplace par celui qui est branché.
+        for ecran in [&mut p.copie.ecran_editeur, &mut p.copie.ecran_projecteur] {
+            if let Some(rang) = ecran.as_ref().and_then(|e| ecrans::trouver(&self.ecrans, e)) {
+                *ecran = Some(self.ecrans[rang].clone());
+            }
+        }
+        let presentes = self.presentes();
+        let mut cameras = vec![(None, "Aucune".to_string())];
+        cameras.extend(self.preferences.cameras.iter().map(|(id, nom)| {
+            let absente = if presentes.contains(id) { "" } else { " (débranchée)" };
+            (Some(id.clone()), format!("{nom}{absente}"))
+        }));
+        let reponse = cadre(ctx, "Paramètres", 580.0, &["Annuler", "OK"], !ecoute, |ui| {
+            let hauteur = ctx.content_rect().height() - 150.0;
+            egui::ScrollArea::vertical().max_height(hauteur).show(ui, |ui| {
+                let copie = &mut p.copie;
+                ligne(ui, "Écran de l’éditeur", |ui| {
+                    let choix = ecrans(&copie.ecran_editeur);
+                    liste(ui, "ecran-editeur", &mut copie.ecran_editeur, &choix);
+                });
+                ligne(ui, "Écran du projecteur", |ui| {
+                    let choix = ecrans(&copie.ecran_projecteur);
+                    liste(ui, "ecran-projecteur", &mut copie.ecran_projecteur, &choix);
+                });
+                ligne(ui, "Caméra préférée", |ui| {
+                    liste(ui, "camera", &mut copie.camera_preferee, &cameras);
+                });
+                ligne(ui, "Transition par défaut", |ui| {
+                    let choix = Transition::TOUTES.map(|t| (t, t.nom().to_string()));
+                    liste(ui, "transition", &mut copie.transition, &choix);
+                });
+                ligne(ui, "Durée des transitions", |ui| {
+                    let bornes = DUREE_TRANSITION_MIN..=DUREE_TRANSITION_MAX;
+                    style::champ_secondes(ui, &mut copie.duree_transition, bornes);
+                    ui.label(style::discret("secondes, sauf celles qui ont leur propre durée"));
+                });
+                trait_(ui);
+                ui.label(style::titre("Mode manuel"));
+                self.reglages_manuel(ui, &mut p);
+            });
+        });
+        match reponse {
+            Reponse::Rien => return Some(Modale::Parametres(p)),
+            Reponse::Bouton(1) => {
+                let Preferences {
+                    ecran_editeur,
+                    ecran_projecteur,
+                    camera_preferee,
+                    transition,
+                    duree_transition,
+                    raccourci_manuel,
+                    touches,
+                    ..
+                } = p.copie;
+                if let Some(ecran) = &ecran_editeur
+                    && Some(&ecran.nom) != self.preferences.ecran_editeur.as_ref().map(|e| &e.nom)
+                {
+                    self.actions.push(Action::PlacerEditeur(ecran.clone()));
+                }
+                let preferences = &mut self.preferences;
+                preferences.ecran_editeur = ecran_editeur;
+                preferences.ecran_projecteur = ecran_projecteur;
+                preferences.camera_preferee = camera_preferee;
+                preferences.transition = transition;
+                preferences.duree_transition = duree_transition;
+                preferences.raccourci_manuel = raccourci_manuel;
+                preferences.touches = touches;
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn reglages_manuel(&self, ui: &mut Ui, p: &mut Parametres) {
+        ligne(ui, "Raccourci « Passage manuel »", |ui| {
+            p.bouton_touche(ui, Cible::Manuel);
+            if p.copie.raccourci_manuel.is_some() && style::bouton_fermer(ui).clicked() {
+                p.copie.raccourci_manuel = None;
+            }
+        });
+        aide(
+            ui,
+            "Pendant la diffusion, en manuel, la touche d’une source l’affiche au projecteur.",
+        );
+        let mut retirer = None;
+        for rang in 0..p.copie.touches.len() {
+            ui.push_id(rang, |ui| {
+                ui.horizontal(|ui| {
+                    p.bouton_touche(ui, Cible::Source(rang));
+                    let depliee = p.ouverte.as_ref().is_some_and(|(r, _)| *r == rang);
+                    let source = p.copie.touches[rang].source.clone();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if style::bouton_fermer(ui).on_hover_text("Retirer").clicked() {
+                            retirer = Some(rang);
+                        }
+                        if ui.selectable_label(depliee, "Réglages").clicked() {
+                            let ouverture = (rang, Fichiers::lire(&source));
+                            p.ouverte = (!depliee).then_some(ouverture);
+                        }
+                        self.choisir_source(ui, &mut p.copie.touches[rang].source);
+                    });
+                    if p.copie.touches[rang].source != source && depliee {
+                        p.ouverte = Some((rang, Fichiers::lire(&p.copie.touches[rang].source)));
+                    }
+                });
+                if let Some((_, fichiers)) = p.ouverte.as_mut().filter(|(r, _)| *r == rang) {
+                    egui::Frame::new().fill(style::FOND).corner_radius(4).inner_margin(10).show(
+                        ui,
+                        |ui| {
+                            let touche = &mut p.copie.touches[rang];
+                            champ_cadrage(ui, "cadrage", &mut touche.cadrage);
+                            if let Source::Dossier(dossier) = &mut touche.source {
+                                reglages_dossier(ui, dossier, fichiers);
+                            }
+                        },
+                    );
+                }
+            });
+        }
+        if let Some(rang) = retirer {
+            p.copie.touches.remove(rang);
+            p.ouverte = None;
+            p.ecoute = None;
+        }
+        if let Some(refus) = &p.refus {
+            ui.label(egui::RichText::new(refus).size(12.0).color(style::ALERTE));
+        }
+        let libres = self.sources_possibles();
+        let nouvelle = libres
+            .iter()
+            .find(|s| !p.copie.touches.iter().any(|t| meme_media(&t.source, s)))
+            .or(libres.first());
+        match nouvelle {
+            Some(source) => {
+                if ui.button("Ajouter une touche").clicked() {
+                    let source = source.clone();
+                    let touche = Touche { raccourci: None, source, cadrage: Cadrage::default() };
+                    p.copie.touches.push(touche);
+                    p.refus = None;
+                    p.ecoute = Some(Cible::Source(p.copie.touches.len() - 1));
+                }
+            }
+            None => {
+                aide(ui, "Importez une source ou branchez une caméra pour lui donner une touche.")
+            }
+        }
+    }
+
+    /// Caméras connues et sources de la bibliothèque, dans l'ordre des catégories.
+    fn sources_possibles(&self) -> Vec<Source> {
+        let cameras = self.preferences.cameras.iter();
+        let mut sources: Vec<Source> = cameras
+            .map(|(id, nom)| Source::Camera { identifiant: id.clone(), nom: nom.clone() })
+            .chain(self.preferences.sources.iter().map(|chemin| bibliotheque::source(chemin)))
+            .collect();
+        sources.sort_by_key(|s| Groupe::TOUS.iter().position(|g| *g == groupe(s)));
+        sources
+    }
+
+    fn choisir_source(&self, ui: &mut Ui, choisie: &mut Source) {
+        let nom = |source: &Source| match source.chemin() {
+            Some(chemin) => bibliotheque::nom_affiche(chemin, &self.preferences.sources),
+            None => self.nom_source(source),
+        };
+        ComboBox::from_id_salt("source")
+            .width(ui.available_width())
+            .selected_text(nom(choisie))
+            .truncate()
+            .show_ui(ui, |ui| {
+                let mut precedent = None;
+                for source in self.sources_possibles() {
+                    let groupe = groupe(&source);
+                    if precedent.replace(groupe) != Some(groupe) {
+                        ui.label(style::discret(groupe.nom()));
+                    }
+                    let actuelle = meme_media(choisie, &source);
+                    if ui.selectable_label(actuelle, nom(&source)).clicked() && !actuelle {
+                        *choisie = source;
+                    }
+                }
+            });
+    }
+}
+
+/// Même caméra ou même chemin, quels que soient les réglages.
+fn meme_media(a: &Source, b: &Source) -> bool {
+    match (a, b) {
+        (Source::Camera { identifiant: a, .. }, Source::Camera { identifiant: b, .. }) => a == b,
+        _ => a.chemin().is_some() && a.chemin() == b.chemin(),
+    }
+}
+
+impl Parametres {
+    fn raccourci(&mut self, cible: Cible) -> &mut Option<Raccourci> {
+        match cible {
+            Cible::Manuel => &mut self.copie.raccourci_manuel,
+            Cible::Source(rang) => &mut self.copie.touches[rang].raccourci,
+        }
+    }
+
+    fn bouton_touche(&mut self, ui: &mut Ui, cible: Cible) {
+        let ecoute = self.ecoute == Some(cible);
+        let texte = match self.raccourci(cible) {
+            _ if ecoute => "Appuyez sur une touche…".to_string(),
+            Some(raccourci) => raccourci.nom(),
+            None => "Choisir une touche".to_string(),
+        };
+        let mut bouton = egui::Button::new(texte).min_size(vec2(170.0, 22.0));
+        if ecoute {
+            bouton = bouton.stroke(egui::Stroke::new(1.0, style::ACCENT));
+        }
+        if ui.add(bouton).clicked() {
+            self.ecoute = (!ecoute).then_some(cible);
+            self.refus = None;
+        }
+    }
+
+    /// Retient la première touche appuyée. Échap abandonne.
+    fn ecouter(&mut self, ctx: &Context, nom: impl Fn(&Source) -> String) {
+        let Some(cible) = self.ecoute else { return };
+        let appuis: Vec<Raccourci> = ctx.input_mut(|i| {
+            let appuis = i.events.iter().filter_map(Raccourci::lire).collect();
+            i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+            appuis
+        });
+        let Some(appui) = appuis.into_iter().next() else { return };
+        self.ecoute = None;
+        self.refus = None;
+        if appui == Raccourci::nouveau(Key::Escape, egui::Modifiers::NONE) {
+            return;
+        }
+        if appui.reserve() {
+            self.refus = Some(format!("« {} » sert déjà à l’éditeur.", appui.nom()));
+            return;
+        }
+        let prise =
+            if cible != Cible::Manuel && self.copie.raccourci_manuel.as_ref() == Some(&appui) {
+                Some("Passage manuel".to_string())
+            } else {
+                let autres = self.copie.touches.iter().enumerate();
+                autres
+                    .filter(|(rang, _)| cible != Cible::Source(*rang))
+                    .find(|(_, t)| t.raccourci.as_ref() == Some(&appui))
+                    .map(|(_, t)| nom(&t.source))
+            };
+        match prise {
+            Some(prise) => {
+                self.refus = Some(format!("« {} » est déjà prise par « {prise} ».", appui.nom()));
+            }
+            None => *self.raccourci(cible) = Some(appui),
+        }
+    }
+}
+
+fn champs_camera(ui: &mut Ui, id: &str, identite: &str, nom: &mut String) {
+    ligne(ui, "Identité matérielle", |ui| {
+        ui.add(egui::Label::new(style::titre(identite)).truncate()).on_hover_text(id);
+    });
+    ligne(ui, "Nom", |ui| {
+        ui.add(egui::TextEdit::singleline(nom).desired_width(f32::INFINITY));
+    });
+}
+
+/// N'apparaît que si les caméras tardent à répondre.
+fn verification_en_cours(ctx: &Context, verification: Verification) -> Option<Modale> {
+    if verification.debut.elapsed() < Duration::from_millis(400) {
+        return Some(Modale::Verification(verification));
+    }
+    let points = ".".repeat(1 + (Instant::now() - verification.debut).as_secs() as usize % 3);
+    let reponse = cadre(ctx, "Préparation", 360.0, &["Annuler"], true, |ui| {
+        ui.label(format!("Ouverture des caméras{points}"));
+    });
+    matches!(reponse, Reponse::Rien).then_some(Modale::Verification(verification))
+}
