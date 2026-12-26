@@ -1,5 +1,5 @@
 ; Installateur Windows de FestiCam (Inno Setup 6).
-; Attend dans dist\windows : festicam.exe, ffmpeg.exe, ffprobe.exe et le dossier licences.
+; Attend dans dist\windows : festicam.exe, ffmpeg.exe, ffprobe.exe, adb, l'APK et le dossier licences.
 
 #ifndef Version
   #define Version "0.0.0"
@@ -47,3 +47,25 @@ Name: "{autodesktop}\FestiCam"; Filename: "{app}\festicam.exe"; Tasks: bureau
 
 [Run]
 Filename: "{app}\festicam.exe"; Description: "{cm:LaunchProgram,FestiCam}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ adb laisse un serveur en marche, qui verrouille ses propres fichiers. }
+procedure ArreterAdb;
+var
+  Code: Integer;
+begin
+  if FileExists(ExpandConstant('{app}\adb.exe')) then
+    Exec(ExpandConstant('{app}\adb.exe'), 'kill-server', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  ArreterAdb;
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    ArreterAdb;
+end;

@@ -53,7 +53,7 @@ impl Interface {
         peintre.rect_stroke(ecran, 0.0, Stroke::new(1.0, style::TRAIT), StrokeKind::Outside);
         if au_projecteur {
             let badge = egui::Rect::from_min_size(ecran.min + vec2(8.0, 8.0), vec2(36.0, 17.0));
-            peintre.rect_filled(badge, 2.0, style::DIRECT);
+            peintre.rect_filled(badge, 0.0, style::DIRECT);
             peintre.text(
                 badge.center(),
                 Align2::CENTER_CENTER,

@@ -10,6 +10,10 @@ trap 'rm -rf "$racine"' EXIT
 paquet="$racine/festicam"
 
 install -Dm755 target/release/festicam "$paquet/usr/bin/festicam"
+# La bibliothèque cherche l'APK à côté du programme.
+apk=${APK:-dist/FestiCam-Camera.apk}
+[ -f "$apk" ] || { echo "APK introuvable : $apk"; exit 1; }
+install -Dm644 "$apk" "$paquet/usr/bin/FestiCam-Camera.apk"
 install -Dm644 emballage/linux/festicam.desktop "$paquet/usr/share/applications/festicam.desktop"
 install -Dm644 assets/icones/festicam.svg "$paquet/usr/share/icons/hicolor/scalable/apps/festicam.svg"
 install -Dm644 assets/icones/festicam.png "$paquet/usr/share/icons/hicolor/256x256/apps/festicam.png"
@@ -25,6 +29,8 @@ liees=$(cd "$racine/travail" && dpkg-shlibdeps -O "$paquet/usr/bin/festicam" 2>/
 chargees="ffmpeg, libvulkan1, libegl1, libgl1-mesa-dri, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1"
 # Fenêtres « Ouvrir » et « Enregistrer » : celles du bureau, ou zenity s'il n'en propose pas.
 chargees="$chargees, zenity | xdg-desktop-portal-backend"
+# Sans ces règles, un utilisateur ordinaire n'a pas accès au téléphone.
+chargees="$chargees, adb, android-sdk-platform-tools-common"
 
 mkdir -p "$paquet/DEBIAN" dist
 cat > "$paquet/DEBIAN/control" <<CONTROLE

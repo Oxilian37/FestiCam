@@ -83,8 +83,8 @@ pub fn installer(ctx: &egui::Context) {
         v.window_fill = CADRE;
         v.extreme_bg_color = FOND;
         v.window_stroke = Stroke::new(1.0, TRAIT);
-        v.window_corner_radius = CornerRadius::same(8);
-        v.menu_corner_radius = CornerRadius::same(6);
+        v.window_corner_radius = CornerRadius::ZERO;
+        v.menu_corner_radius = CornerRadius::ZERO;
         v.selection.bg_fill = ACCENT;
         v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         v.widgets.noninteractive.fg_stroke.color = TEXTE;
@@ -100,7 +100,7 @@ pub fn installer(ctx: &egui::Context) {
             etat.fg_stroke = Stroke::new(1.0, TEXTE);
             etat.bg_stroke = Stroke::new(1.0, TRAIT);
             etat.expansion = 0.0;
-            etat.corner_radius = CornerRadius::same(4);
+            etat.corner_radius = CornerRadius::ZERO;
         }
         // Fond des cases à cocher et des boutons radio.
         v.widgets.inactive.bg_fill = CASE;
@@ -125,12 +125,7 @@ pub fn pictogramme(peintre: &egui::Painter, groupe: Groupe, centre: Pos2, echell
     let trait_ = Stroke::new(1.4 * echelle.min(1.5), TEXTE_2);
     let p = |x: f32, y: f32| centre + vec2(x - 18.0, y - 12.0) * echelle;
     let cadre = |a: Pos2, b: Pos2| {
-        peintre.rect_stroke(
-            Rect::from_two_pos(a, b),
-            2.0 * echelle,
-            trait_,
-            egui::StrokeKind::Middle,
-        );
+        peintre.rect_stroke(Rect::from_two_pos(a, b), 0.0, trait_, egui::StrokeKind::Middle);
     };
     let ligne = |points: &[(f32, f32)], ferme: bool| {
         let points = points.iter().map(|(x, y)| p(*x, *y)).collect();
@@ -206,7 +201,7 @@ pub fn bouton_lecture(ui: &mut Ui, en_marche: bool, actif: bool) -> egui::Respon
     if en_marche {
         for x in [-3.0, 3.0] {
             let barre = Rect::from_center_size(cadre.center() + vec2(x, 0.0), vec2(2.6, 9.0));
-            peintre.rect_filled(barre, 0.5, couleur);
+            peintre.rect_filled(barre, 0.0, couleur);
         }
     } else {
         triangle(peintre, cadre.center() + vec2(1.0, 0.0), 10.0, couleur);
@@ -218,7 +213,7 @@ pub fn bouton_lecture(ui: &mut Ui, en_marche: bool, actif: bool) -> egui::Respon
 pub fn bouton_fermer(ui: &mut Ui) -> egui::Response {
     let (cadre, reponse) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
     if reponse.hovered() {
-        ui.painter().rect_filled(cadre, 4.0, REMPLI);
+        ui.painter().rect_filled(cadre, 0.0, REMPLI);
     }
     let c = cadre.center();
     for signe in [-1.0, 1.0] {

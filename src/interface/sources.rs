@@ -33,21 +33,25 @@ impl Interface {
         egui::Panel::left("categories")
             .exact_size(96.0)
             .resizable(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 8)))
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(style::titre("Médias"));
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(style::titre("Médias"));
+                });
                 ui.add_space(4.0);
                 for groupe in Groupe::TOUS {
                     let choisi = self.groupe == groupe;
                     let texte = egui::RichText::new(groupe.nom()).size(12.5);
                     let texte = if choisi { texte.font(style::gras(12.5)) } else { texte };
                     let fond = if choisi { style::REMPLI } else { egui::Color32::TRANSPARENT };
+                    // La sélection prend toute la largeur de la colonne, coins carrés.
                     let bouton = egui::Button::new(texte)
                         .fill(fond)
                         .stroke(Stroke::NONE)
-                        .min_size(vec2(84.0, 26.0))
-                        .right_text("");
+                        .corner_radius(0.0)
+                        .min_size(vec2(ui.available_width(), 26.0));
                     if ui.add(bouton).clicked() {
                         self.groupe = groupe;
                     }
@@ -60,21 +64,9 @@ impl Interface {
 
     fn grille(&mut self, ui: &mut Ui, images: &Images) {
         ui.horizontal(|ui| {
-            ui.scope(|ui| {
-                let v = &mut ui.visuals_mut().widgets;
-                for etat in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open] {
-                    etat.weak_bg_fill = style::ACCENT;
-                    etat.fg_stroke.color = egui::Color32::WHITE;
-                }
-                ui.menu_button("Importer", |ui| {
-                    if ui.button("Images et vidéos").clicked() {
-                        self.importer(false);
-                    }
-                    if ui.button("Dossiers").clicked() {
-                        self.importer(true);
-                    }
-                });
-            });
+            if self.groupe == Groupe::Cameras && ui.button("Webcam téléphone").clicked() {
+                self.modale = Some(Modale::Telephones);
+            }
             ui.add(
                 egui::TextEdit::singleline(&mut self.recherche)
                     .hint_text("Rechercher")
@@ -89,21 +81,16 @@ impl Interface {
                 ui.label(style::discret("Glisser une vignette vers la timeline"));
             }
         });
-        if tuiles.is_empty() {
-            let texte = match (self.recherche.trim().is_empty(), self.groupe) {
-                (false, _) => "Aucun résultat.",
-                (_, Groupe::Cameras) => "Aucune caméra branchée.",
-                _ => "Rien ici pour l’instant. Importez des fichiers ou un dossier.",
-            };
+        if tuiles.is_empty() && !self.recherche.trim().is_empty() {
             ui.add_space(12.0);
-            ui.label(style::discret(texte));
-            return;
+            ui.label(style::discret("Aucun résultat."));
         }
         let largeur = ui.available_width() - 10.0;
         let colonnes = ((largeur / 150.0) as usize).max(3);
         let cote = (largeur - 8.0 * (colonnes - 1) as f32) / colonnes as f32;
-        let rangees = tuiles.len().div_ceil(colonnes);
+        let rangees = (tuiles.len() + 1).div_ceil(colonnes);
         let mut tuiles = tuiles.into_iter().map(Some).collect::<Vec<_>>();
+        tuiles.push(None);
         egui::ScrollArea::vertical().auto_shrink(false).id_salt(self.groupe.nom()).show_rows(
             ui,
             HAUTEUR,
@@ -112,8 +99,9 @@ impl Interface {
                 for rangee in visibles {
                     ui.horizontal(|ui| {
                         for tuile in tuiles.iter_mut().skip(rangee * colonnes).take(colonnes) {
-                            if let Some(tuile) = tuile.take() {
-                                self.tuile(ui, tuile, cote);
+                            match tuile.take() {
+                                Some(tuile) => self.tuile(ui, tuile, cote),
+                                None => self.tuile_ajout(ui, cote),
                             }
                         }
                     });
@@ -122,12 +110,38 @@ impl Interface {
         );
     }
 
+    /// Tuile vide avec un « + » : ajoute une caméra, ou importe dans les autres catégories.
+    fn tuile_ajout(&mut self, ui: &mut Ui, cote: f32) {
+        let (cadre, reponse) = ui.allocate_exact_size(vec2(cote, HAUTEUR), Sense::click());
+        let mut boite = cadre;
+        boite.set_height(HAUTEUR_IMAGE);
+        let peintre = ui.painter_at(cadre.expand(1.0));
+        peintre.rect_filled(boite, 0.0, style::REMPLI);
+        let bord = if reponse.hovered() { style::ACCENT } else { style::TRAIT };
+        peintre.rect_stroke(boite, 0.0, Stroke::new(1.0, bord), StrokeKind::Inside);
+        peintre.text(boite.center(), Align2::CENTER_CENTER, "+", style::normal(28.0), style::TEXTE);
+        if reponse.clicked() {
+            if self.groupe == Groupe::Cameras {
+                self.modale = Some(Modale::AjoutCamera { choisie: None });
+            } else {
+                self.importer();
+            }
+        }
+        let survol = if self.groupe == Groupe::Cameras {
+            "Choisir une caméra trouvée"
+        } else {
+            "Importer"
+        };
+        reponse.on_hover_text(survol);
+    }
+
     fn tuiles(&mut self, images: &Images) -> Vec<Tuile> {
         let filtre = self.recherche.trim().to_lowercase();
         let mut tuiles: Vec<Tuile> = if self.groupe == Groupe::Cameras {
             self.publication
                 .cameras
                 .iter()
+                .filter(|camera| self.preferences.camera_ajoutee(&camera.id))
                 .map(|camera| {
                     let nom = self.preferences.nom_camera(&camera.id).unwrap_or("Caméra");
                     let detail = match self.publication.etats.get(&camera.id) {
@@ -208,10 +222,10 @@ impl Interface {
         let mut boite = cadre;
         boite.set_height(HAUTEUR_IMAGE);
         let peintre = ui.painter_at(cadre.expand(1.0));
-        peintre.rect_filled(boite, 4.0, style::REMPLI);
+        peintre.rect_filled(boite, 0.0, style::REMPLI);
         match tuile.texture {
             Some(image) => {
-                peintre.rect_filled(boite, 4.0, egui::Color32::BLACK);
+                peintre.rect_filled(boite, 0.0, egui::Color32::BLACK);
                 style::image_entiere(&peintre, image.texture, image.taille, boite.shrink(1.0));
             }
             None => {
@@ -220,7 +234,7 @@ impl Interface {
         }
         let actif = reponse.hovered() || reponse.dragged();
         let bord = if actif { style::ACCENT } else { style::TRAIT };
-        peintre.rect_stroke(boite, 4.0, Stroke::new(1.0, bord), StrokeKind::Inside);
+        peintre.rect_stroke(boite, 0.0, Stroke::new(1.0, bord), StrokeKind::Inside);
         let couleur = if tuile.illisible { style::ALERTE } else { style::TEXTE_2 };
         etiquette(&peintre, boite.right_bottom() - vec2(4.0, 4.0), &tuile.detail, couleur);
         style::texte_coupe(
@@ -273,6 +287,6 @@ fn etiquette(peintre: &egui::Painter, coin: egui::Pos2, texte: &str, couleur: eg
     }
     let mise = peintre.layout_no_wrap(texte.into(), style::normal(10.0), couleur);
     let fond = Align2::RIGHT_BOTTOM.anchor_size(coin, mise.size() + vec2(8.0, 3.0));
-    peintre.rect_filled(fond, 3.0, style::CADRE);
+    peintre.rect_filled(fond, 0.0, style::CADRE);
     peintre.galley(fond.min + vec2(4.0, 1.5), mise, couleur);
 }

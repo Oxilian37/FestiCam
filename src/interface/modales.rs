@@ -17,6 +17,7 @@ use crate::modele::{
     Cadrage, DUREE_MAX, DUREE_MIN, DUREE_TRANSITION_MAX, DUREE_TRANSITION_MIN, Dossier, Ordre,
     ReglageFichier, Source, Transition,
 };
+use crate::moteur::Commande;
 use crate::preferences::{Preferences, Touche};
 
 const LARGEUR_LIBELLE: f32 = 180.0;
@@ -42,6 +43,23 @@ pub enum Modale {
     Camera {
         id: String,
         nom: String,
+    },
+    /// Choix d'une caméra trouvée, à ajouter à la bibliothèque.
+    AjoutCamera {
+        choisie: Option<String>,
+    },
+    /// Liaison, réglages et mise à jour des téléphones.
+    Telephones,
+    /// Nom demandé avant de ranger un modèle dans le dossier de FestiCam.
+    NomModele {
+        nom: String,
+        suite: Option<Suite>,
+        refus: Option<String>,
+    },
+    /// Modèles déjà rangés dans le dossier de FestiCam.
+    OuvrirModele {
+        modeles: Vec<std::path::PathBuf>,
+        choisi: Option<usize>,
     },
     Proprietes(Box<Proprietes>),
     Parametres(Box<Parametres>),
@@ -120,7 +138,7 @@ fn cadre(
     let fond = egui::Frame::new()
         .fill(style::CADRE)
         .stroke(egui::Stroke::new(1.0, style::TRAIT))
-        .corner_radius(8);
+        .corner_radius(0);
     egui::Modal::new(egui::Id::unique(("modale", titre))).frame(fond).show(ctx, |ui| {
         ui.set_width(largeur);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -297,6 +315,10 @@ impl Interface {
             }
             Modale::ChoixEcran { rang } => self.choix_ecran(ctx, rang),
             Modale::Camera { id, nom } => self.camera(ctx, id, nom),
+            Modale::AjoutCamera { choisie } => self.ajout_camera(ctx, choisie),
+            Modale::Telephones => self.telephones(ctx),
+            Modale::NomModele { nom, suite, refus } => self.demander_nom(ctx, nom, suite, refus),
+            Modale::OuvrirModele { modeles, choisi } => self.ouvrir_modele(ctx, modeles, choisi),
             Modale::Proprietes(proprietes) => self.proprietes(ctx, proprietes),
             Modale::Parametres(parametres) => self.parametres(ctx, parametres),
         };
@@ -483,6 +505,212 @@ impl Interface {
         }
     }
 
+    fn ajout_camera(&mut self, ctx: &Context, mut choisie: Option<String>) -> Option<Modale> {
+        let cameras = self.publication.cameras.clone();
+        let mut ajout = false;
+        let reponse =
+            cadre(ctx, "Ajouter une caméra", 460.0, &["Annuler", "Ajouter"], true, |ui| {
+                if cameras.is_empty() {
+                    ui.label("Aucune caméra trouvée.");
+                    return;
+                }
+                for camera in &cameras {
+                    let nom =
+                        self.preferences.nom_camera(&camera.id).unwrap_or(&camera.nom_systeme);
+                    let deja = self.preferences.camera_ajoutee(&camera.id);
+                    let texte = if deja {
+                        format!("{nom} — déjà dans la bibliothèque")
+                    } else {
+                        nom.to_string()
+                    };
+                    let selection = choisie.as_deref() == Some(camera.id.as_str());
+                    if ui.selectable_label(selection, texte).clicked() && !deja {
+                        choisie = Some(camera.id.clone());
+                    }
+                    if camera.id.starts_with("android:")
+                        && let Some(telephone) =
+                            self.publication.telephones.iter().find(|t| t.id == camera.id)
+                    {
+                        ui.label(style::discret(crate::cameras::telephones::explication(
+                            telephone,
+                        )));
+                    }
+                }
+            });
+        match reponse {
+            Reponse::Rien => return Some(Modale::AjoutCamera { choisie }),
+            Reponse::Bouton(1) => ajout = true,
+            _ => {}
+        }
+        if ajout
+            && let Some(id) = choisie
+            && !self.preferences.camera_ajoutee(&id)
+        {
+            self.preferences.ajouter_camera(id);
+        }
+        None
+    }
+
+    fn demander_nom(
+        &mut self,
+        ctx: &Context,
+        mut nom: String,
+        suite: Option<Suite>,
+        mut refus: Option<String>,
+    ) -> Option<Modale> {
+        let mut valider = false;
+        let reponse =
+            cadre(ctx, "Nom du modèle", 420.0, &["Annuler", "Enregistrer"], false, |ui| {
+                let champ =
+                    ui.add(egui::TextEdit::singleline(&mut nom).desired_width(f32::INFINITY));
+                if champ.lost_focus() && ui.input(|entree| entree.key_pressed(egui::Key::Enter)) {
+                    valider = true;
+                }
+                if ui.memory(|memoire| memoire.focused().is_none()) {
+                    champ.request_focus();
+                }
+                if let Some(refus) = &refus {
+                    ui.label(refus);
+                }
+            });
+        if valider || matches!(reponse, Reponse::Bouton(1)) {
+            if let Err(message) = self.ranger(&nom, suite.clone()) {
+                refus = Some(message);
+            } else {
+                return None;
+            }
+        } else if matches!(reponse, Reponse::Rien) {
+            return Some(Modale::NomModele { nom, suite, refus });
+        } else {
+            return None;
+        }
+        Some(Modale::NomModele { nom, suite, refus })
+    }
+
+    fn ouvrir_modele(
+        &mut self,
+        ctx: &Context,
+        modeles: Vec<std::path::PathBuf>,
+        mut choisi: Option<usize>,
+    ) -> Option<Modale> {
+        let reponse = cadre(ctx, "Ouvrir un modèle", 460.0, &["Annuler", "Ouvrir"], true, |ui| {
+            if modeles.is_empty() {
+                ui.label("Aucun modèle rangé.");
+                return;
+            }
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for (rang, chemin) in modeles.iter().enumerate() {
+                    let nom = chemin
+                        .file_stem()
+                        .map(|nom| nom.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if ui.selectable_label(choisi == Some(rang), nom).clicked() {
+                        choisi = Some(rang);
+                    }
+                }
+            });
+        });
+        match reponse {
+            Reponse::Rien => Some(Modale::OuvrirModele { modeles, choisi }),
+            Reponse::Bouton(1) => {
+                if let Some(chemin) = choisi.and_then(|rang| modeles.get(rang)) {
+                    self.ouvrir(chemin);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn telephones(&mut self, ctx: &Context) -> Option<Modale> {
+        let telephones = self.publication.telephones.clone();
+        let probleme = self.publication.probleme_telephones.clone();
+        let avis = self.publication.avis_telephone.clone();
+        let mut demande = None;
+        let mut reglages = Vec::new();
+        let reponse = cadre(ctx, "Webcam téléphone", 520.0, &["Fermer"], false, |ui| {
+            if let Some(probleme) = &probleme {
+                ui.label(probleme);
+            }
+            if telephones.is_empty() {
+                ui.label("Aucun téléphone branché.");
+            }
+            for telephone in &telephones {
+                ui.label(style::titre(&telephone.nom));
+                ui.label(crate::cameras::telephones::explication(telephone));
+                if telephone.mise_a_jour && ui.button("Mettre à jour").clicked() {
+                    demande = Some(telephone.id.clone());
+                }
+                if let Some(etat) = &telephone.etat {
+                    let mut objectif = etat.objectif;
+                    let mut qualite = etat.qualite;
+                    let mut rotation = etat.rotation;
+                    let mut miroir = etat.miroir;
+                    ui.horizontal_wrapped(|ui| {
+                        for (valeur, nom) in [
+                            (festicam_telephones::Objectif::Arriere, "Arrière"),
+                            (festicam_telephones::Objectif::Avant, "Avant"),
+                        ] {
+                            if etat.objectifs.contains(&valeur) {
+                                ui.selectable_value(&mut objectif, valeur, nom);
+                            }
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for valeur in &etat.qualites {
+                            ui.selectable_value(&mut qualite, *valeur, valeur.to_string());
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Rotation");
+                        for valeur in festicam_telephones::Rotation::TOUTES {
+                            ui.selectable_value(
+                                &mut rotation,
+                                valeur,
+                                format!("{}°", valeur.degres()),
+                            );
+                        }
+                        ui.checkbox(&mut miroir, "Miroir");
+                    });
+                    let reglage = festicam_telephones::Reglage {
+                        objectif: (objectif != etat.objectif).then_some(objectif),
+                        qualite: (qualite != etat.qualite).then_some(qualite),
+                        rotation: (rotation != etat.rotation).then_some(rotation),
+                        miroir: (miroir != etat.miroir).then_some(miroir),
+                    };
+                    if reglage != festicam_telephones::Reglage::default() {
+                        reglages.push((
+                            telephone.id.clone(),
+                            reglage,
+                            objectif,
+                            qualite,
+                            rotation,
+                            miroir,
+                        ));
+                    }
+                }
+                ui.add_space(8.0);
+            }
+            if let Some(avis) = &avis {
+                ui.label(avis);
+            }
+        });
+        if let Some(id) = demande {
+            self.envoyer(Commande::MettreAJourTelephone(id));
+        }
+        for (id, reglage, objectif, qualite, rotation, miroir) in reglages {
+            self.preferences.telephones.insert(
+                id.clone(),
+                crate::preferences::ReglagesTelephone { objectif, qualite, rotation, miroir },
+            );
+            self.envoyer(Commande::ReglerTelephone { id, reglage });
+        }
+        match reponse {
+            Reponse::Rien => Some(Modale::Telephones),
+            _ => None,
+        }
+    }
+
     fn camera(&mut self, ctx: &Context, id: String, mut nom: String) -> Option<Modale> {
         let titre = format!("Propriétés de « {nom} »");
         let identite = self.identite(&id);
@@ -657,7 +885,7 @@ impl Interface {
                     }
                 });
                 if let Some((_, fichiers)) = p.ouverte.as_mut().filter(|(r, _)| *r == rang) {
-                    egui::Frame::new().fill(style::FOND).corner_radius(4).inner_margin(10).show(
+                    egui::Frame::new().fill(style::FOND).corner_radius(0).inner_margin(10).show(
                         ui,
                         |ui| {
                             let touche = &mut p.copie.touches[rang];

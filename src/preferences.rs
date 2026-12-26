@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use festicam_telephones::{EtatTelephone, Objectif, Qualite, Reglage, Rotation};
+
 use crate::clavier::Raccourci;
 use crate::ecrans::Ecran;
 use crate::modele::{
@@ -36,8 +38,44 @@ pub struct Preferences {
     pub touches: Vec<Touche>,
     /// Nom donné à chaque caméra déjà rencontrée, par identifiant matériel.
     pub cameras: BTreeMap<String, String>,
+    /// Caméras ajoutées à la bibliothèque. `None` : anciens réglages, où chaque caméra nommée
+    /// était déjà dans la bibliothèque.
+    pub cameras_ajoutees: Option<Vec<String>>,
+    /// Objectif, qualité, rotation et miroir retenus pour chaque téléphone.
+    pub telephones: BTreeMap<String, ReglagesTelephone>,
     /// Images, vidéos et dossiers importés.
     pub sources: Vec<PathBuf>,
+}
+
+/// Réglages d'un téléphone, gardés pour les lui redonner à son retour.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReglagesTelephone {
+    pub objectif: Objectif,
+    pub qualite: Qualite,
+    pub rotation: Rotation,
+    pub miroir: bool,
+}
+
+impl ReglagesTelephone {
+    pub fn depuis(etat: &EtatTelephone) -> Self {
+        Self {
+            objectif: etat.objectif,
+            qualite: etat.qualite,
+            rotation: etat.rotation,
+            miroir: etat.miroir,
+        }
+    }
+
+    /// Ce qu'il faut redemander pour retrouver ces réglages. `None` s'ils sont déjà en place.
+    pub fn ecart(&self, etat: &EtatTelephone) -> Option<Reglage> {
+        let reglage = Reglage {
+            objectif: (self.objectif != etat.objectif).then_some(self.objectif),
+            qualite: (self.qualite != etat.qualite).then_some(self.qualite),
+            rotation: (self.rotation != etat.rotation).then_some(self.rotation),
+            miroir: (self.miroir != etat.miroir).then_some(self.miroir),
+        };
+        (reglage != Reglage::default()).then_some(reglage)
+    }
 }
 
 impl Default for Preferences {
@@ -51,6 +89,8 @@ impl Default for Preferences {
             raccourci_manuel: None,
             touches: Vec::new(),
             cameras: BTreeMap::new(),
+            cameras_ajoutees: Some(Vec::new()),
+            telephones: BTreeMap::new(),
             sources: Vec::new(),
         }
     }
@@ -63,13 +103,22 @@ pub fn utiliser_dossier(dossier: PathBuf) {
     let _ = DOSSIER.set(dossier);
 }
 
+/// Dossier de FestiCam : réglages, et modèles rangés à côté.
+pub fn dossier() -> Option<PathBuf> {
+    match (DOSSIER.get(), std::env::var_os("FESTICAM_REGLAGES")) {
+        (Some(dossier), _) => Some(dossier.clone()),
+        (_, Some(dossier)) => Some(PathBuf::from(dossier)),
+        _ => Some(dirs::config_dir()?.join("FestiCam")),
+    }
+}
+
+/// Modèles que FestiCam range lui-même.
+pub fn dossier_modeles() -> Option<PathBuf> {
+    Some(dossier()?.join("modeles"))
+}
+
 fn chemin() -> Option<PathBuf> {
-    let dossier = match (DOSSIER.get(), std::env::var_os("FESTICAM_REGLAGES")) {
-        (Some(dossier), _) => dossier.clone(),
-        (_, Some(dossier)) => PathBuf::from(dossier),
-        _ => dirs::config_dir()?.join("FestiCam"),
-    };
-    Some(dossier.join("reglages.json"))
+    Some(dossier()?.join("reglages.json"))
 }
 
 impl Preferences {
@@ -89,7 +138,27 @@ impl Preferences {
         for touche in &mut preferences.touches {
             touche.source.borner();
         }
+        // Avant la tuile « + », toute caméra nommée était déjà dans la bibliothèque.
+        // Le champ absent devient une liste vide à la lecture : on regarde le texte.
+        let anciens = serde_json::from_str::<serde_json::Value>(texte)
+            .ok()
+            .is_some_and(|valeur| valeur.get("cameras_ajoutees").is_none());
+        if anciens || preferences.cameras_ajoutees.is_none() {
+            preferences.cameras_ajoutees = Some(preferences.cameras.keys().cloned().collect());
+        }
         preferences
+    }
+
+    pub fn camera_ajoutee(&self, id: &str) -> bool {
+        self.cameras_ajoutees.as_ref().is_some_and(|ids| ids.iter().any(|ajoutee| ajoutee == id))
+    }
+
+    pub fn ajouter_camera(&mut self, id: String) {
+        let ajoutees = self.cameras_ajoutees.get_or_insert_with(Vec::new);
+        if !ajoutees.iter().any(|ajoutee| ajoutee == &id) {
+            ajoutees.push(id.clone());
+        }
+        self.nommer([id]);
     }
 
     pub fn enregistrer(&self) {
@@ -146,8 +215,47 @@ mod tests {
             source: crate::bibliotheque::source("/photos".as_ref()),
             cadrage: Cadrage::Rempli,
         }];
+        p.ajouter_camera("usb:a".into());
+        p.telephones.insert(
+            "android:ABC".into(),
+            ReglagesTelephone {
+                objectif: Objectif::Avant,
+                qualite: Qualite::P1080,
+                rotation: Rotation::R90,
+                miroir: true,
+            },
+        );
         let texte = serde_json::to_string(&p).unwrap();
         assert_eq!(Preferences::depuis_texte(&texte), p);
+    }
+
+    #[test]
+    fn anciennes_cameras_restent_dans_la_bibliotheque() {
+        let p = Preferences::depuis_texte(r#"{"cameras":{"usb:a":"Cam 1"}}"#);
+        assert!(p.camera_ajoutee("usb:a"));
+        assert!(!Preferences::default().camera_ajoutee("usb:a"));
+    }
+
+    #[test]
+    fn reglages_du_telephone_a_redemander() {
+        let gardes = ReglagesTelephone {
+            objectif: Objectif::Avant,
+            qualite: Qualite::P576,
+            rotation: Rotation::R180,
+            miroir: true,
+        };
+        let etat = EtatTelephone::default();
+        let ecart = gardes.ecart(&etat).unwrap();
+        assert_eq!(ecart.objectif, Some(Objectif::Avant));
+        assert_eq!(ecart.qualite, Some(Qualite::P576));
+        assert_eq!(ecart.rotation, Some(Rotation::R180));
+        assert_eq!(ecart.miroir, Some(true));
+        let mut pareil = etat;
+        pareil.objectif = Objectif::Avant;
+        pareil.qualite = Qualite::P576;
+        pareil.rotation = Rotation::R180;
+        pareil.miroir = true;
+        assert_eq!(gardes.ecart(&pareil), None);
     }
 
     #[test]

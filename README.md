@@ -14,7 +14,7 @@ Chaque push sur GitHub fabrique les fichiers d'installation :
 
 ## Installer
 
-**Windows.** Lancer `FestiCam-Installateur.exe`. Tout est inclus. L'installateur n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur », cliquer sur « Informations complémentaires » puis « Exécuter quand même ».
+**Windows.** Lancer `FestiCam-Installateur.exe`. Tout est inclus, y compris ce qu'il faut pour un téléphone branché en USB. L'installateur n'est pas signé : si Windows affiche « Windows a protégé votre ordinateur », cliquer sur « Informations complémentaires » puis « Exécuter quand même ».
 
 **Linux.** Dans le dossier du téléchargement :
 
@@ -27,9 +27,12 @@ FestiCam apparaît ensuite dans le menu des applications.
 ## Utiliser
 
 1. Brancher le projecteur en écran étendu, pas en miroir.
-2. Importer des images, vidéos ou dossiers, puis les glisser sur la timeline avec les caméras.
-3. Régler la durée en tirant le bord d'un élément, et la transition en cliquant dessus.
-4. Cliquer sur « Diffuser » et choisir l'écran. Échap arrête la diffusion.
+2. Dans chaque catégorie, la tuile « + » ajoute une caméra trouvée, ou importe des images, des vidéos ou des dossiers. Glisser ensuite une vignette sur la timeline.
+3. « Webcam téléphone » relie un téléphone Android, règle l'objectif, la qualité, la rotation et le miroir, et propose la mise à jour de FestiCam Caméra. Ces réglages sont retenus et redonnés au téléphone quand il revient.
+4. Régler la durée en tirant le bord d'un élément, et la transition en cliquant dessus.
+5. Cliquer sur « Diffuser » et choisir l'écran. Échap arrête la diffusion.
+
+« Sauvegarder » demande le nom du modèle, puis le range dans le dossier de FestiCam. « Ouvrir » montre la liste des modèles déjà rangés là.
 
 « Passage manuel » donne la main pendant la diffusion : chaque touche choisie dans les Paramètres affiche sa source. FestiCam ne produit aucun son.
 
@@ -45,7 +48,7 @@ FestiCam apparaît ensuite dans le menu des applications.
 
 ## Lancer depuis le code
 
-Il faut [Rust](https://rustup.rs) et FFmpeg dans le PATH.
+Il faut [Rust](https://rustup.rs), FFmpeg dans le PATH, et un compilateur C++. Pour un téléphone, il faut aussi `adb`.
 
 ```bash
 cargo run --release

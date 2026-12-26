@@ -179,7 +179,7 @@ impl Interface {
                 style::normal(12.5),
                 style::TEXTE_2,
             );
-            ui.painter().rect_stroke(vide, 4.0, Stroke::new(1.0, style::TRAIT), StrokeKind::Inside);
+            ui.painter().rect_stroke(vide, 0.0, Stroke::new(1.0, style::TRAIT), StrokeKind::Inside);
         } else if let Some((rang, temps)) = self.canal().and_then(|canal| canal.position) {
             let x = origine + echelle.x(rang, temps);
             let trait_ = Stroke::new(1.5, style::ACCENT);
@@ -248,7 +248,7 @@ impl Interface {
         let peintre = ui.painter_at(cadre);
         let opacite = if corps.dragged() { 0.5 } else { 1.0 };
         let fond = if choisi { style::REMPLI } else { style::RELIEF };
-        peintre.rect_filled(cadre, 4.0, fond.gamma_multiply(opacite));
+        peintre.rect_filled(cadre, 0.0, fond.gamma_multiply(opacite));
         let image = match &element.source {
             Source::Camera { identifiant, .. } => images.cameras.get(identifiant).copied(),
             source => source
@@ -260,11 +260,11 @@ impl Interface {
             Rect::from_min_size(cadre.min + vec2(BORD + 6.0, 9.0), vec2(54.0, HAUTEUR_CLIP - 18.0));
         let large = cadre.width() > 130.0;
         if large {
-            peintre.rect_filled(vignette, 3.0, Color32::BLACK);
+            peintre.rect_filled(vignette, 0.0, Color32::BLACK);
             match image {
                 Some(i) => style::image_entiere(&peintre, i.texture, i.taille, vignette),
                 None => {
-                    peintre.rect_filled(vignette, 3.0, style::REMPLI);
+                    peintre.rect_filled(vignette, 0.0, style::REMPLI);
                     style::pictogramme(&peintre, groupe(&element.source), vignette.center(), 0.9);
                 }
             }
@@ -300,7 +300,7 @@ impl Interface {
             place,
         );
         let bord = if choisi { style::ACCENT } else { style::TRAIT };
-        peintre.rect_stroke(cadre, 4.0, Stroke::new(1.0, bord), StrokeKind::Inside);
+        peintre.rect_stroke(cadre, 0.0, Stroke::new(1.0, bord), StrokeKind::Inside);
 
         if !verrouille {
             self.bord(ui, element, cadre, pixels, -1.0);
@@ -324,7 +324,7 @@ impl Interface {
         let reponse = ui.interact(zone, id, Sense::drag());
         let actif = reponse.hovered() || reponse.dragged();
         let couleur = if actif { style::ACCENT } else { style::TRAIT };
-        ui.painter().rect_filled(zone.shrink2(vec2(1.5, 6.0)), 2.0, couleur);
+        ui.painter().rect_filled(zone.shrink2(vec2(1.5, 6.0)), 0.0, couleur);
         if actif {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
@@ -363,8 +363,8 @@ impl Interface {
         let reponse = ui.interact(cadre, id, Sense::click());
         let peintre = ui.painter_at(cadre);
         let fond = if reponse.hovered() { style::RELIEF } else { style::FOND };
-        peintre.rect_filled(cadre, 4.0, fond);
-        peintre.rect_stroke(cadre, 4.0, Stroke::new(1.0, style::TRAIT), StrokeKind::Inside);
+        peintre.rect_filled(cadre, 0.0, fond);
+        peintre.rect_stroke(cadre, 0.0, Stroke::new(1.0, style::TRAIT), StrokeKind::Inside);
         let place = LARGEUR_TRANSITION - 16.0;
         let titre = if derniere { "Retour au début" } else { "Transition" };
         for (y, texte, police, couleur) in [

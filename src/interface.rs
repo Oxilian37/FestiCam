@@ -21,7 +21,7 @@ use crate::ecrans::Ecran;
 use crate::lecture::Evenement;
 use crate::modele::{EXTENSION, Element, Modele, Source, borner_duree, nouvel_identifiant};
 use crate::moteur::{Commande, EtatCanal, Publication};
-use crate::preferences::Preferences;
+use crate::preferences::{self, Preferences};
 use manuel::Manuel;
 use modales::Modale;
 use style::Groupe;
@@ -99,8 +99,6 @@ enum Suite {
 
 enum Demande {
     Importer,
-    Ouvrir,
-    Enregistrer { document: u64, suite: Option<Suite> },
     Retrouver { element: u64 },
 }
 
@@ -147,6 +145,8 @@ pub struct Interface {
     dernieres_connues: BTreeSet<String>,
     dernieres_voulues: BTreeSet<String>,
     derniere_duree: Option<f64>,
+    /// Téléphones dont les réglages retenus ont déjà été redemandés depuis leur retour.
+    telephones_repris: BTreeSet<String>,
 }
 
 impl Interface {
@@ -175,6 +175,7 @@ impl Interface {
             dernieres_connues: BTreeSet::new(),
             dernieres_voulues: BTreeSet::new(),
             derniere_duree: None,
+            telephones_repris: BTreeSet::new(),
         }
     }
 
@@ -241,7 +242,7 @@ impl Interface {
     fn continuer(&mut self, suite: Suite) {
         match suite {
             Suite::Nouveau => self.montrer(Document::nouveau(Modele::default(), None)),
-            Suite::Ouvrir => self.choisir_fichiers(Demande::Ouvrir),
+            Suite::Ouvrir => self.ouvrir_liste(),
             Suite::ModeleDiffuse => {
                 if let Some(antenne) = &self.antenne {
                     self.montrer(antenne.document.clone());
@@ -294,13 +295,43 @@ impl Interface {
     }
 
     fn enregistrer(&mut self, suite: Option<Suite>) {
-        match self.document.chemin.clone() {
-            Some(chemin) => self.enregistrer_dans(chemin, suite),
-            None => {
-                let document = self.document.id;
-                self.choisir_fichiers(Demande::Enregistrer { document, suite });
-            }
+        let deja_range = self.document.chemin.as_ref().is_some_and(|chemin| {
+            preferences::dossier_modeles()
+                .is_some_and(|dossier| chemin.parent() == Some(dossier.as_path()))
+        });
+        if let Some(chemin) = self.document.chemin.clone().filter(|_| deja_range) {
+            self.enregistrer_dans(chemin, suite);
+        } else {
+            let nom = if self.document.modele.nom == "Sans titre" {
+                String::new()
+            } else {
+                self.document.modele.nom.clone()
+            };
+            self.modale = Some(Modale::NomModele { nom, suite, refus: None });
         }
+    }
+
+    /// Range le modèle sous ce nom, dans le dossier de FestiCam.
+    fn ranger(&mut self, nom: &str, suite: Option<Suite>) -> Result<(), String> {
+        let Some(fichier) = nom_fichier_modele(nom) else {
+            return Err("Donnez un nom, sans barre ni caractère interdit.".into());
+        };
+        let Some(dossier) = preferences::dossier_modeles() else {
+            return Err("Le dossier des modèles est introuvable.".into());
+        };
+        let chemin = dossier.join(fichier);
+        if chemin.exists() && self.document.chemin.as_ref() != Some(&chemin) {
+            return Err("Un modèle porte déjà ce nom.".into());
+        }
+        if let Err(erreur) = std::fs::create_dir_all(&dossier) {
+            return Err(format!("Le dossier des modèles n’est pas créé : {erreur}."));
+        }
+        self.enregistrer_dans(chemin, suite);
+        Ok(())
+    }
+
+    fn ouvrir_liste(&mut self) {
+        self.modale = Some(Modale::OuvrirModele { modeles: modeles_ranges(), choisi: None });
     }
 
     fn enregistrer_dans(&mut self, chemin: PathBuf, suite: Option<Suite>) {
@@ -334,35 +365,8 @@ impl Interface {
         if self.demande.is_some() {
             return;
         }
-        let nom = format!("{}.{EXTENSION}", self.document.modele.nom);
         let ouvrir: Box<dyn FnOnce() -> Vec<PathBuf> + Send> = match &demande {
             Demande::Importer => return,
-            Demande::Ouvrir => Box::new(|| {
-                let fenetre = rfd::FileDialog::new().set_title("Ouvrir un modèle");
-                fenetre
-                    .add_filter("Modèle FestiCam", &[EXTENSION])
-                    .pick_file()
-                    .into_iter()
-                    .collect()
-            }),
-            Demande::Enregistrer { .. } => Box::new(move || {
-                let fenetre = rfd::FileDialog::new().set_title("Enregistrer le modèle");
-                fenetre
-                    .add_filter("Modèle FestiCam", &[EXTENSION])
-                    .set_file_name(nom)
-                    .save_file()
-                    .map(|c| {
-                        if c.extension().is_some_and(|e| e == EXTENSION) {
-                            c
-                        } else {
-                            let mut nom = c.into_os_string();
-                            nom.push(format!(".{EXTENSION}"));
-                            nom.into()
-                        }
-                    })
-                    .into_iter()
-                    .collect()
-            }),
             Demande::Retrouver { element } => {
                 let Some(element) = self.element(*element) else { return };
                 let titre = format!("Retrouver « {} »", element.source.nom());
@@ -378,21 +382,25 @@ impl Interface {
         self.lancer_demande(demande, ouvrir);
     }
 
-    fn importer(&mut self, dossier: bool) {
+    fn importer(&mut self) {
+        let groupe = self.groupe;
         self.lancer_demande(
             Demande::Importer,
-            Box::new(move || {
-                if dossier {
-                    let fenetre = rfd::FileDialog::new().set_title("Importer des dossiers");
-                    return fenetre.pick_folders().unwrap_or_default();
-                }
-                let tout: Vec<&str> =
-                    [crate::dossier::EXTENSIONS_IMAGE, crate::dossier::EXTENSIONS_VIDEO].concat();
-                rfd::FileDialog::new()
-                    .set_title("Importer des images et des vidéos")
-                    .add_filter("Images et vidéos", &tout)
+            Box::new(move || match groupe {
+                Groupe::Dossiers => rfd::FileDialog::new()
+                    .set_title("Importer des dossiers")
+                    .pick_folders()
+                    .unwrap_or_default(),
+                Groupe::Videos => rfd::FileDialog::new()
+                    .set_title("Importer des vidéos")
+                    .add_filter("Vidéos", crate::dossier::EXTENSIONS_VIDEO)
                     .pick_files()
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                _ => rfd::FileDialog::new()
+                    .set_title("Importer des images")
+                    .add_filter("Images", crate::dossier::EXTENSIONS_IMAGE)
+                    .pick_files()
+                    .unwrap_or_default(),
             }),
         );
     }
@@ -427,12 +435,6 @@ impl Interface {
         let Some(premier) = chemins.first().cloned() else { return };
         match demande {
             Demande::Importer => self.ajouter_sources(chemins),
-            Demande::Ouvrir => self.ouvrir(&premier),
-            Demande::Enregistrer { document, suite } => {
-                if document == self.document.id {
-                    self.enregistrer_dans(premier, suite);
-                }
-            }
             Demande::Retrouver { element } => self.retrouver(element, &premier),
         }
     }
@@ -806,8 +808,41 @@ impl Interface {
                 self.annoncer(evenement);
             }
         }
-        let presentes = self.presentes();
-        self.preferences.nommer(presentes);
+        self.reprendre_telephones();
+    }
+
+    /// Redonne à chaque téléphone revenu ses réglages retenus, ou retient ceux qu'il annonce.
+    fn reprendre_telephones(&mut self) {
+        let telephones = self.publication.telephones.clone();
+        let relies: BTreeSet<String> = telephones
+            .iter()
+            .filter(|t| t.situation == festicam_telephones::Situation::Relie)
+            .map(|t| t.id.clone())
+            .collect();
+        self.telephones_repris.retain(|id| relies.contains(id));
+        for telephone in telephones {
+            if telephone.situation != festicam_telephones::Situation::Relie {
+                continue;
+            }
+            let Some(etat) = telephone.etat.as_ref() else { continue };
+            if !self.telephones_repris.insert(telephone.id.clone()) {
+                continue;
+            }
+            match self.preferences.telephones.get(&telephone.id) {
+                Some(gardes) => {
+                    if let Some(reglage) = gardes.ecart(etat) {
+                        self.envoyer(Commande::ReglerTelephone {
+                            id: telephone.id.clone(),
+                            reglage,
+                        });
+                    }
+                }
+                None => {
+                    let gardes = crate::preferences::ReglagesTelephone::depuis(etat);
+                    self.preferences.telephones.insert(telephone.id.clone(), gardes);
+                }
+            }
+        }
     }
 
     fn annoncer(&mut self, evenement: Evenement) {
@@ -860,7 +895,13 @@ impl Interface {
         }
         let mut voulues = BTreeSet::new();
         if self.groupe == Groupe::Cameras {
-            voulues.extend(self.presentes());
+            voulues.extend(
+                self.publication
+                    .cameras
+                    .iter()
+                    .filter(|camera| self.preferences.camera_ajoutee(&camera.id))
+                    .map(|camera| camera.id.clone()),
+            );
         }
         if let Some(Modale::Verification(verification)) = &self.modale {
             voulues.extend(self.a_essayer(verification));
@@ -1132,4 +1173,42 @@ impl Interface {
 
 fn nom_modele(chemin: &Path) -> String {
     chemin.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Nom de fichier sûr, ou rien si le nom ne peut pas servir.
+fn nom_fichier_modele(nom: &str) -> Option<String> {
+    let nom = nom.trim();
+    if nom.is_empty() || nom == "." || nom == ".." {
+        return None;
+    }
+    if nom.chars().any(|c| matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return None;
+    }
+    Some(format!("{nom}.{EXTENSION}"))
+}
+
+fn modeles_ranges() -> Vec<PathBuf> {
+    let Some(dossier) = preferences::dossier_modeles() else { return Vec::new() };
+    let Ok(entrees) = std::fs::read_dir(&dossier) else { return Vec::new() };
+    let mut fichiers: Vec<PathBuf> = entrees
+        .flatten()
+        .map(|entree| entree.path())
+        .filter(|chemin| chemin.is_file() && chemin.extension().is_some_and(|e| e == EXTENSION))
+        .collect();
+    fichiers.sort_by_key(|chemin| nom_modele(chemin).to_lowercase());
+    fichiers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nom_de_modele_refuse_un_chemin() {
+        assert_eq!(nom_fichier_modele("Soirée"), Some("Soirée.festicam".into()));
+        assert_eq!(nom_fichier_modele("  "), None);
+        assert_eq!(nom_fichier_modele("../ailleurs"), None);
+        assert_eq!(nom_fichier_modele("a/b"), None);
+    }
 }

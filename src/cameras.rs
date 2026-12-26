@@ -5,6 +5,7 @@
 //! disparaître et revenir à tout moment, sous le même identifiant.
 
 mod simulees;
+pub(crate) mod telephones;
 mod webcams;
 
 use std::collections::{BTreeSet, HashMap};
@@ -68,6 +69,8 @@ type Presence = Arc<Mutex<Vec<Option<Vec<Camera>>>>>;
 /// la bibliothèque la montrent.
 pub struct Cameras {
     fournisseurs: Vec<Arc<dyn Fournisseur>>,
+    /// Gardé ici pour que la bibliothèque des téléphones vive aussi longtemps que les caméras.
+    pub telephones: Arc<festicam_telephones::Telephones>,
     presence: Presence,
     ouvertes: HashMap<String, Ouverte>,
     connues: BTreeSet<String>,
@@ -75,13 +78,19 @@ pub struct Cameras {
 
 impl Cameras {
     pub fn nouvelles() -> Self {
-        Self::avec(match simulees::Simulees::depuis_environnement() {
-            Some(simulees) => vec![Arc::new(simulees)],
-            None => vec![Arc::new(webcams::Webcams)],
-        })
+        let telephones = telephones::demarrer();
+        let premier: Arc<dyn Fournisseur> = match simulees::Simulees::depuis_environnement() {
+            Some(simulees) => Arc::new(simulees),
+            None => Arc::new(webcams::Webcams),
+        };
+        let usb = Arc::new(telephones::TelephonesUsb::nouveaux(telephones.clone()));
+        Self::avec(vec![premier, usb], telephones)
     }
 
-    pub fn avec(fournisseurs: Vec<Arc<dyn Fournisseur>>) -> Self {
+    pub fn avec(
+        fournisseurs: Vec<Arc<dyn Fournisseur>>,
+        telephones: Arc<festicam_telephones::Telephones>,
+    ) -> Self {
         let presence: Presence = Arc::new(Mutex::new(vec![None; fournisseurs.len()]));
         for (rang, fournisseur) in fournisseurs.iter().cloned().enumerate() {
             let presence = Arc::downgrade(&presence);
@@ -96,7 +105,13 @@ impl Cameras {
                 }
             });
         }
-        Self { fournisseurs, presence, ouvertes: HashMap::new(), connues: BTreeSet::new() }
+        Self {
+            fournisseurs,
+            telephones,
+            presence,
+            ouvertes: HashMap::new(),
+            connues: BTreeSet::new(),
+        }
     }
 
     /// Caméras déjà rencontrées, pour reconnaître celles qui changent de prise.
@@ -250,6 +265,17 @@ pub fn choisir(memorisee: &str, preferee: Option<&str>, utilisables: &[String]) 
     }
 }
 
+/// Bibliothèque sans `adb` : aucun téléphone ne peut apparaître pendant les essais.
+#[cfg(test)]
+pub(crate) fn sans_telephone() -> Arc<festicam_telephones::Telephones> {
+    let options = festicam_telephones::Options {
+        adb: Some("/inexistant/adb".into()),
+        port: Some(1),
+        ..Default::default()
+    };
+    Arc::new(festicam_telephones::Telephones::demarrer(options).0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,7 +379,7 @@ mod tests {
         let (webcams, autres) = (Arc::new(Faux::default()), Arc::new(Faux::default()));
         webcams.branchees.lock().unwrap().push(camera("usb"));
         autres.branchees.lock().unwrap().push(camera("autre"));
-        let mut cameras = Cameras::avec(vec![webcams.clone(), autres.clone()]);
+        let mut cameras = Cameras::avec(vec![webcams.clone(), autres.clone()], sans_telephone());
         jusqu_a(&mut cameras, "usb", |e| *e == Etat::Active);
         jusqu_a(&mut cameras, "autre", |e| *e == Etat::Active);
         assert_eq!(cameras.presentes().len(), 2);
@@ -370,7 +396,7 @@ mod tests {
         let faux = Arc::new(Faux::default());
         faux.branchees.lock().unwrap().push(camera("usb"));
         *faux.occupee.lock().unwrap() = true;
-        let mut cameras = Cameras::avec(vec![faux.clone()]);
+        let mut cameras = Cameras::avec(vec![faux.clone()], sans_telephone());
         jusqu_a(&mut cameras, "usb", |e| *e == Etat::Indisponible("occupée".into()));
         *faux.occupee.lock().unwrap() = false;
         jusqu_a(&mut cameras, "usb", |e| *e == Etat::Active);

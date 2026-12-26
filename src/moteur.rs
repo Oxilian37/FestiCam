@@ -27,6 +27,13 @@ pub enum Commande {
     CamerasConnues(BTreeSet<String>),
     /// Caméras à garder ouvertes en plus de celles des modèles.
     CamerasVoulues(BTreeSet<String>),
+    /// Réglages d'un téléphone relié.
+    ReglerTelephone {
+        id: String,
+        reglage: festicam_telephones::Reglage,
+    },
+    /// Envoie l'application au téléphone et ouvre l'écran d'installation.
+    MettreAJourTelephone(String),
     /// Taille de l'image composée.
     Taille((u32, u32)),
     /// Lance la diffusion au début du modèle, dans cette fenêtre.
@@ -91,6 +98,12 @@ pub struct Publication {
     pub recherche_faite: bool,
     pub etats: HashMap<String, cameras::Etat>,
     pub images_cameras: HashMap<String, Apercu>,
+    /// Téléphones branchés, reliés ou non.
+    pub telephones: Vec<festicam_telephones::Telephone>,
+    /// Ce qui empêche `adb` de fonctionner.
+    pub probleme_telephones: Option<String>,
+    /// Dernier message d'une mise à jour de téléphone.
+    pub avis_telephone: Option<String>,
     pub evenements: Vec<Evenement>,
     /// Images présentées sur le projecteur depuis le début de la diffusion.
     pub images_projetees: u64,
@@ -186,6 +199,7 @@ struct Fil {
     versions_cameras: HashMap<String, (wgpu::TextureView, u64)>,
     version: u64,
     images_projetees: u64,
+    avis_telephone: Arc<Mutex<Option<String>>>,
 }
 
 impl Fil {
@@ -219,6 +233,7 @@ impl Fil {
             versions_cameras: HashMap::new(),
             version: 0,
             images_projetees: 0,
+            avis_telephone: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -281,6 +296,21 @@ impl Fil {
             }
             Commande::CamerasConnues(ids) => self.commun.cameras.definir_connues(ids),
             Commande::CamerasVoulues(ids) => self.cameras_supplementaires = ids,
+            Commande::ReglerTelephone { id, reglage } => {
+                let _ = self.commun.cameras.telephones.regler(&id, reglage);
+            }
+            Commande::MettreAJourTelephone(id) => {
+                *self.avis_telephone.lock().unwrap() = Some("Envoi de la mise à jour…".into());
+                let telephones = self.commun.cameras.telephones.clone();
+                let avis = self.avis_telephone.clone();
+                std::thread::spawn(move || {
+                    let texte = match telephones.mettre_a_jour(&id) {
+                        Ok(()) => "Confirmez l'installation sur le téléphone.".into(),
+                        Err(erreur) => erreur.to_string(),
+                    };
+                    *avis.lock().unwrap() = Some(texte);
+                });
+            }
             Commande::Taille(taille) => {
                 self.commun.taille = taille;
                 let versions = (self.nouvelle_version(), self.nouvelle_version());
@@ -426,6 +456,9 @@ impl Fil {
         publication.etats = etats;
         publication.images_cameras = images_cameras;
         publication.images_projetees = self.images_projetees;
+        publication.telephones = self.commun.cameras.telephones.liste();
+        publication.probleme_telephones = self.commun.cameras.telephones.probleme();
+        publication.avis_telephone = self.avis_telephone.lock().unwrap().clone();
     }
 }
 

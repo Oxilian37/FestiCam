@@ -292,7 +292,8 @@ mod tests {
         for essai in arguments(&trouvees[0].acces) {
             println!("essai : {essai:?}");
         }
-        let mut cameras = Cameras::avec(vec![std::sync::Arc::new(Webcams)]);
+        let mut cameras =
+            Cameras::avec(vec![std::sync::Arc::new(Webcams)], crate::cameras::sans_telephone());
         let voulues = BTreeSet::from([id.clone()]);
         let debut = Instant::now();
         let mut recues = 0;

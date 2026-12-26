@@ -216,7 +216,7 @@ impl Interface {
                     let fond = if active { style::ACCENT } else { style::REMPLI };
                     egui::Frame::new()
                         .fill(fond)
-                        .corner_radius(4)
+                        .corner_radius(0)
                         .inner_margin(egui::Margin::symmetric(7, 2))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;

@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 # Un nouveau push sur la même branche remplace la compilation en cours.
 concurrency:
@@ -37,6 +38,8 @@ jobs:
       - name: Récupérer FFmpeg
         id: ffmpeg
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $archive = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
           curl.exe -fsSL --retry 5 -o ffmpeg.7z "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$archive.7z"
@@ -48,6 +51,8 @@ jobs:
           Copy-Item "$archive\README.txt" dist\windows\licences\FFmpeg-LISEZMOI.txt
           Copy-Item assets\polices\LICENCE-Inter.txt dist\windows\licences\
           Copy-Item target\release\festicam.exe dist\windows\
+          telephones\emballage\windows\recuperer-adb.ps1 dist\windows
+          bash emballage/recuperer-apk.sh dist\windows\FestiCam-Camera.apk
 
       - name: Tests
         shell: pwsh
@@ -122,7 +127,7 @@ jobs:
       - name: Installer les outils
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libxkbcommon-dev pkg-config dpkg-dev ffmpeg
+          sudo apt-get install -y -qq libxkbcommon-dev pkg-config dpkg-dev ffmpeg g++ nasm
           rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Style et analyse
@@ -131,6 +136,10 @@ jobs:
         run: cargo test --release --locked
       - name: Compiler
         run: cargo build --release --locked
+      - name: Récupérer l'application du téléphone
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: emballage/recuperer-apk.sh dist/FestiCam-Camera.apk
       - name: Construire le paquet
         run: emballage/linux/construire-deb.sh
       - name: Installer avec apt et lancer l'application
