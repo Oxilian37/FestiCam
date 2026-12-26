@@ -26,7 +26,9 @@ Compression=lzma2/max
 SolidCompression=yes
 ; ffmpeg.exe et ffprobe.exe partagent presque tout leur contenu : un grand dictionnaire
 ; évite de le stocker deux fois.
-LZMADictionarySize=262144
+LZMADictionarySize=131072
+; Le compresseur 64 bits séparé peut allouer ce dictionnaire.
+LZMAUseSeparateProcess=yes
 WizardStyle=modern
 CloseApplications=yes
 

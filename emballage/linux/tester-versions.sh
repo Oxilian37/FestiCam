@@ -9,7 +9,7 @@ journaux=$(mktemp -d)
 for image in "${images[@]}"; do
   nom=${image//[:\/]/-}
   (
-    docker run --rm -v "$paquet:/tmp/festicam.deb:ro" -v "$ici/tester-deb.sh:/tmp/tester.sh:ro" \
+    timeout 900 docker run --rm -v "$paquet:/tmp/festicam.deb:ro" -v "$ici/tester-deb.sh:/tmp/tester.sh:ro" \
       "$image" bash /tmp/tester.sh /tmp/festicam.deb /tmp/rapport >"$journaux/$nom" 2>&1
     echo $? >"$journaux/$nom.code"
   ) &
