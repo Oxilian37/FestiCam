@@ -52,25 +52,29 @@
                 android:id="@+id/objectif"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1" />
+                android:layout_weight="1"
+                android:textAllCaps="false" />
 
             <Button
                 android:id="@+id/qualite"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1" />
+                android:layout_weight="1"
+                android:textAllCaps="false" />
 
             <Button
                 android:id="@+id/rotation"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1" />
+                android:layout_weight="1"
+                android:textAllCaps="false" />
 
             <Button
                 android:id="@+id/miroir"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1" />
+                android:layout_weight="1"
+                android:textAllCaps="false" />
         </LinearLayout>
 
         <Button
@@ -78,6 +82,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:textAllCaps="false"
             android:visibility="gone" />
     </LinearLayout>
 </FrameLayout>
