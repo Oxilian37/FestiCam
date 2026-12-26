@@ -53,7 +53,6 @@ jobs:
         with:
           name: apk-essai
           path: dist/FestiCam-Camera.apk
-          archive: false
           if-no-files-found: error
 
   windows:
