@@ -133,11 +133,11 @@ done
 
 echo "== Application fermée puis rouverte"
 (
-  sleep 14
+  sleep 26
   for serie in "${series[@]}"; do adb -s "$serie" shell am force-stop $application; done
-  sleep 6
+  sleep 10
   for serie in "${series[@]}"; do
     adb -s "$serie" shell am start -n $application/.ActivitePrincipale
   done
 ) >/dev/null &
-verifier reprise --secondes 8 --reprise
+verifier reprise --secondes 20 --reprise

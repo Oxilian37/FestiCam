@@ -100,7 +100,7 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
     private var paliers: List<Palier> = emptyList()
     private var palier = 0
 
-    /** Dernier palier qui a tenu, par objectif et qualité : évite de réessayer ce qui échoue. */
+    /** Palier atteint après des échecs, par objectif et qualité : évite de tout réessayer. */
     private val paliersConnus = HashMap<Pair<Objectif, Qualite>, Int>()
 
     private var imagesSoumises = 0
@@ -144,6 +144,8 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
     fun ouvrir(nouveaux: Reglages) = poignee.post {
         val anciens = reglages
         reglages = nouveaux
+        // Une qualité choisie de nouveau mérite un nouvel essai : le ralentissement a pu passer.
+        if (nouveaux.qualite != anciens.qualite) paliersConnus -= nouveaux.objectif to nouveaux.qualite
         if (!voulue || nouveaux.objectif != anciens.objectif || autreTaille()) {
             voulue = true
             fermerCamera()
@@ -459,8 +461,6 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
                 baisser("aucune image encodée")
             } else if (moyenneMs > ATTENTE_ENCODEUR_MAX_MS || imagesSorties < imagesSoumises * 2 / 3) {
                 baisser("$moyenneMs ms par image, $imagesSorties sorties pour $imagesSoumises")
-            } else {
-                paliersConnus[reglages.objectif to reglages.qualite] = palier
             }
             remettreCompteurs()
         }
@@ -496,6 +496,7 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
         arreterEncodeur()
         if (palier < paliers.lastIndex) palier++
         demarrerPalier()
+        paliersConnus[reglages.objectif to reglages.qualite] = palier
     }
 
     private fun demarrerPalier() {

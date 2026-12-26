@@ -373,12 +373,12 @@ fn essayer(fichier: &Path, duree: Duration, attendus: usize, suites: Suites) -> 
         }
     }
     if suites.reprise {
-        for (id, mesure) in &mesures {
-            log::info!("{id} : en attente de l'arrêt puis de la reprise");
-            let arret = attendre(|| mesure.flux.image().is_none());
-            let reprise = arret && attendre(|| mesure.flux.image().is_some());
-            suivis.entry(id.clone()).or_default().push(("arrêt".into(), arret));
-            suivis.entry(id.clone()).or_default().push(("reprise".into(), reprise));
+        for (etape, presente) in [("arrêt", false), ("reprise", true)] {
+            for (id, mesure) in &mesures {
+                log::info!("{id} : en attente, {etape}");
+                let vu = attendre(|| mesure.flux.image().is_some() == presente);
+                suivis.entry(id.clone()).or_default().push((etape.into(), vu));
+            }
         }
     }
 
