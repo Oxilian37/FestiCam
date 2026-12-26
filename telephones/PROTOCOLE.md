@@ -25,6 +25,9 @@ Tous les entiers sont gros-boutistes. À l'ouverture, chaque côté envoie 10 oc
 | longueur du contenu | `u32`, 8 Mio au plus |
 | contenu | octets |
 
+Le téléphone parle le premier : ouverture, puis `PRESENTATION` et `ETAT`, ou `REFUS`. L'ordinateur
+n'écrit qu'après avoir lu `PRESENTATION`.
+
 Un genre inconnu est ignoré. Un champ JSON inconnu est ignoré.
 
 ## Du téléphone vers l'ordinateur

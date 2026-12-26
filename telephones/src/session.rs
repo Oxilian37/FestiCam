@@ -124,13 +124,6 @@ impl Session {
         mut flux: TcpStream,
     ) -> io::Result<Situation> {
         flux.set_read_timeout(Some(SILENCE_MAX))?;
-        protocole::envoyer_ouverture(&mut flux)?;
-        Envoi::Presentation {
-            programme: "FestiCam".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-        }
-        .ecrire(&mut flux)?;
-
         let mut lecture = BufReader::with_capacity(256 * 1024, flux.try_clone()?);
         if protocole::lire_ouverture(&mut lecture)? != protocole::VERSION {
             return Ok(Situation::Incompatible);
@@ -140,6 +133,13 @@ impl Session {
             Recu::Refus { .. } => return Ok(Situation::Occupe),
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "présentation attendue")),
         };
+        // Lire d'abord : écrire à un téléphone qui refuse et raccroche ferait perdre sa réponse.
+        protocole::envoyer_ouverture(&mut flux)?;
+        Envoi::Presentation {
+            programme: "FestiCam".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        }
+        .ecrire(&mut flux)?;
 
         *self.liaison.lock().unwrap() = Some(Liaison { flux, video: false });
         if self.arretee() {
