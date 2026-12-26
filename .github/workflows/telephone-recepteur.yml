@@ -22,12 +22,51 @@ defaults:
     working-directory: telephones
 
 jobs:
+  apk:
+    name: APK pour l'essai
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Préparer la clé de signature
+        env:
+          CLE_ANDROID: ${{ secrets.CLE_ANDROID }}
+        run: android/preparer-cle.sh
+      - name: Compiler l'APK
+        run: |
+          echo "NUMERO_COMPILATION=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          cd android && ./gradlew --console=plain assembleRelease
+          mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/FestiCam-Camera.apk
+          android/verifier-signature.sh dist/FestiCam-Camera.apk
+      - name: Déposer l'APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-essai
+          path: dist/FestiCam-Camera.apk
+          archive: false
+          if-no-files-found: error
+
   windows:
     name: Windows (programme d'essai)
+    needs: apk
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk-essai
+          path: telephones/dist/apk
       - name: Installer Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
@@ -45,6 +84,7 @@ jobs:
         run: |
           emballage\windows\recuperer-adb.ps1 dist\windows
           Copy-Item target\release\examples\essai-telephones.exe dist\windows\
+          Copy-Item dist\apk\FestiCam-Camera.apk dist\windows\
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" emballage\windows\essai.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -106,10 +146,15 @@ jobs:
 
   linux:
     name: Linux (programme d'essai)
+    needs: apk
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk-essai
+          path: telephones/dist/apk
       - name: Installer les outils
         run: |
           sudo apt-get update -qq
@@ -124,8 +169,9 @@ jobs:
         run: cargo build --release --locked --example essai-telephones && cargo test --release --locked --lib --tests
       - name: Construire et installer le paquet
         run: |
-          emballage/linux/construire-deb.sh
+          APK=dist/apk/FestiCam-Camera.apk emballage/linux/construire-deb.sh
           sudo apt-get install -y ./dist/*.deb
+          test -f /usr/share/festicam-essai-telephones/FestiCam-Camera.apk
           env -u ANDROID_HOME -u ANDROID_SDK_ROOT PATH=/usr/bin:/bin \
             festicam-essai-telephones --compte-rendu "$RUNNER_TEMP/linux.json" --secondes 5 --telephones 0
           grep -q '"probleme": null' "$RUNNER_TEMP/linux.json"
@@ -158,6 +204,8 @@ jobs:
           - { nom: "5.0 et 9 ensemble", images: "21;default;x86 28;default;x86_64" }
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -176,7 +224,9 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost "$ANDROID_HOME/ndk" && df -h /
       - name: Compiler l'APK
         working-directory: android
-        run: ./gradlew --console=plain assembleRelease
+        run: |
+          echo "NUMERO_COMPILATION=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          ./gradlew --console=plain assembleRelease
       - name: Essayer
         timeout-minutes: 15
         env:

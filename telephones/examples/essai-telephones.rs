@@ -5,6 +5,7 @@
 //! `--parcours` change aussi les réglages de chaque téléphone et attend leur effet.
 //! `--reprise` attend que chaque flux s'arrête puis reprenne : à lancer en fermant puis en rouvrant
 //! l'application, ou en débranchant puis en rebranchant.
+//! `--mettre-a-jour` envoie l'APK aux téléphones qui en ont besoin et ouvre l'écran d'installation.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::collections::BTreeMap;
@@ -31,7 +32,11 @@ fn main() -> ExitCode {
     if let Some(fichier) = valeur("--compte-rendu") {
         let duree = Duration::from_secs(nombre("--secondes", 20));
         let present = |nom: &str| arguments.iter().any(|a| a == nom);
-        let suites = Suites { parcours: present("--parcours"), reprise: present("--reprise") };
+        let suites = Suites {
+            parcours: present("--parcours"),
+            reprise: present("--reprise"),
+            mise_a_jour: present("--mettre-a-jour"),
+        };
         return essayer(&PathBuf::from(fichier), duree, nombre("--telephones", 1) as usize, suites);
     }
 
@@ -129,6 +134,7 @@ impl Fenetre {
             cadence: Cadence::nouvelle(),
         });
         ui.heading(&telephone.nom);
+        proposer_mise_a_jour(ui, &self.telephones, telephone);
         regler(ui, &self.telephones, telephone);
         let Some(image) = vue.flux.image() else {
             vue.texture = None;
@@ -155,6 +161,21 @@ impl Fenetre {
             ui.add(egui::Image::new(texture).max_size(ui.available_size()).shrink_to_fit());
         }
     }
+}
+
+fn proposer_mise_a_jour(ui: &mut egui::Ui, telephones: &Telephones, telephone: &Telephone) {
+    if !telephone.mise_a_jour {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Une nouvelle version de FestiCam Caméra est disponible.");
+        if ui.button("Mettre à jour").clicked()
+            && let Err(erreur) = telephones.mettre_a_jour(&telephone.id)
+        {
+            log::error!("{} : {erreur}", telephone.nom);
+        }
+    });
+    ui.label("Confirmez l'installation sur le téléphone.");
 }
 
 fn regler(ui: &mut egui::Ui, telephones: &Telephones, telephone: &Telephone) {
@@ -248,6 +269,7 @@ impl eframe::App for Fenetre {
 struct Suites {
     parcours: bool,
     reprise: bool,
+    mise_a_jour: bool,
 }
 
 /// Attend une condition au plus 30 secondes et renvoie ce qu'il en est.
@@ -365,6 +387,14 @@ fn essayer(fichier: &Path, duree: Duration, attendus: usize, suites: Suites) -> 
     }
 
     let mut suivis: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+    if suites.mise_a_jour {
+        for telephone in telephones.liste() {
+            if telephone.mise_a_jour {
+                let ok = telephones.mettre_a_jour(&telephone.id).is_ok();
+                suivis.entry(telephone.id).or_default().push(("mise-a-jour".into(), ok));
+            }
+        }
+    }
     if suites.parcours {
         for (rang, (id, mesure)) in mesures.iter().enumerate() {
             let capture = fichier.with_extension(format!("{}.png", rang + 1));
@@ -400,6 +430,7 @@ fn essayer(fichier: &Path, duree: Duration, attendus: usize, suites: Suites) -> 
             "retard_ms": image.retard.map(|r| r.as_millis() as u64),
             "telephone": liste.iter().find(|t| t.id == *id).map(|t| serde_json::json!({
                 "nom": t.nom, "presentation": t.presentation, "etat": t.etat,
+                "version_application": t.version_application, "mise_a_jour": t.mise_a_jour,
             })),
             "capture": capture,
             "suites": suivis.get(id),

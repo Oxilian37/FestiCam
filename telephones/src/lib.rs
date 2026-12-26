@@ -20,7 +20,9 @@
 //! ```
 
 mod adb;
+mod apk;
 mod decodeur;
+mod mise_a_jour;
 mod protocole;
 mod session;
 
@@ -51,6 +53,8 @@ pub struct Options {
     /// Port du serveur `adb`. Sinon : `ANDROID_ADB_SERVER_PORT`, ou 5037.
     pub port: Option<u16>,
     pub reveil: Option<Reveil>,
+    /// APK de FestiCam Caméra. Sinon : variable `FESTICAM_CAMERA`, puis à côté du programme.
+    pub application: Option<PathBuf>,
 }
 
 /// Où en est un téléphone branché.
@@ -84,6 +88,23 @@ pub struct Telephone {
     pub presentation: Option<Presentation>,
     /// Réglages et état annoncés par le téléphone, connus une fois relié.
     pub etat: Option<EtatTelephone>,
+    /// Version installée de FestiCam Caméra, par exemple `0.1.12`. Connue dès que le débogage
+    /// est autorisé, même si l'application est fermée.
+    pub version_application: Option<String>,
+    /// L'ordinateur a une version plus récente : FestiCam peut proposer la mise à jour.
+    pub mise_a_jour: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ErreurMiseAJour {
+    #[error("ce téléphone n'est pas prêt")]
+    Absent,
+    #[error("aucune mise à jour n'est disponible")]
+    Inutile,
+    #[error("l'APK de FestiCam Caméra est introuvable")]
+    ApkAbsent,
+    #[error("{0}")]
+    Adb(#[from] ErreurAdb),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +212,10 @@ pub(crate) struct Partage {
     evenements: Sender<Evenement>,
     probleme: Mutex<Option<String>>,
     reveil: Option<Reveil>,
+    /// APK livré : chemin, versionCode, versionName.
+    application: Option<(PathBuf, u32, String)>,
+    /// versionCode installé, par identité de session (transport).
+    versions: Mutex<HashMap<u64, (u32, String)>>,
 }
 
 impl Partage {
@@ -293,6 +318,8 @@ impl Partage {
             situation,
             presentation: None,
             etat: None,
+            version_application: None,
+            mise_a_jour: false,
         };
         let utilisable = appareil.etat == "device";
         let session = Arc::new(Session::nouvelle(appareil));
@@ -300,8 +327,33 @@ impl Partage {
         self.annoncer(Evenement::Branche(telephone));
         if utilisable {
             let partage = self.clone();
-            lancer("telephone", move || session.suivre(&partage));
+            let suivi = session.clone();
+            lancer("telephone", move || suivi.suivre(&partage));
+            let partage = self.clone();
+            lancer("version", move || partage.verifier_version(&session));
         }
+    }
+
+    pub(crate) fn verifier_version(&self, session: &Arc<Session>) {
+        let Some((_, proposee, _)) = &self.application else { return };
+        let Ok(installee) = mise_a_jour::version_installee(&self.adb, &session.appareil) else {
+            return;
+        };
+        if let Some(transport) = session.appareil.transport {
+            let mut versions = self.versions.lock().unwrap();
+            match &installee {
+                Some(version) => {
+                    versions.insert(transport, version.clone());
+                }
+                None => {
+                    versions.remove(&transport);
+                }
+            }
+        }
+        self.modifier(session, |telephone| {
+            telephone.version_application = installee.as_ref().map(|(_, nom)| nom.clone());
+            telephone.mise_a_jour = installee.as_ref().is_some_and(|(code, _)| *proposee > *code);
+        });
     }
 }
 
@@ -348,6 +400,8 @@ impl Telephones {
             evenements: envoi,
             probleme: Mutex::default(),
             reveil: options.reveil,
+            application: mise_a_jour::chercher(options.application),
+            versions: Mutex::default(),
         });
         let suivi = Arc::new(Mutex::new(None));
         {
@@ -392,6 +446,26 @@ impl Telephones {
             .find(|(t, _)| t.id == id && t.situation == Situation::Relie)
             .map(|(_, session)| session.clone());
         session.ok_or(NonRelie)?.regler(reglage)
+    }
+
+    /// Envoie l'APK et ouvre l'écran d'installation. L'utilisateur confirme sur le téléphone.
+    /// L'appel dure le temps de l'envoi, souvent quelques secondes.
+    pub fn mettre_a_jour(&self, id: &str) -> Result<(), ErreurMiseAJour> {
+        let (chemin, _, _) = self.partage.application.as_ref().ok_or(ErreurMiseAJour::ApkAbsent)?;
+        let (telephone, session) = self
+            .partage
+            .telephones
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(t, _)| t.id == id)
+            .map(|(t, s)| (t.clone(), s.clone()))
+            .ok_or(ErreurMiseAJour::Absent)?;
+        if !telephone.mise_a_jour {
+            return Err(ErreurMiseAJour::Inutile);
+        }
+        mise_a_jour::proposer(&self.partage.adb, &session.appareil, chemin)?;
+        Ok(())
     }
 }
 
@@ -440,6 +514,7 @@ fn entretenir(partage: &Arc<Partage>) {
             partage.telephones.lock().unwrap().iter().map(|(_, s)| s.clone()).collect();
         for session in sessions {
             session.saluer();
+            partage.verifier_version(&session);
         }
     }
 }

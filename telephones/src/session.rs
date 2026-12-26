@@ -153,9 +153,13 @@ impl Session {
                 telephone.nom.clone_from(&presentation.nom);
             }
             telephone.situation = Situation::Relie;
+            if presentation.numero > 0 {
+                telephone.version_application = Some(presentation.application.clone());
+            }
             telephone.presentation = Some(presentation);
         });
         self.saluer();
+        partage.verifier_version(self);
         partage.accorder(&id);
 
         let atelier = Arc::new(Atelier::default());

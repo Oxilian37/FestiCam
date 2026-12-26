@@ -129,6 +129,31 @@ impl Adb {
         Ok(Suivi(flux))
     }
 
+    /// Lance `adb` pour cet appareil (`-t` ou `-s`) et renvoie sa sortie.
+    pub fn executer(&self, appareil: &Appareil, arguments: &[&str]) -> Result<String, ErreurAdb> {
+        self.relier()?;
+        let chemin = self.chemin.clone().or_else(chercher).ok_or(ErreurAdb::Introuvable)?;
+        let mut commande = self.commande(&chemin);
+        commande.stdout(Stdio::piped()).stderr(Stdio::piped());
+        match appareil.transport {
+            Some(numero) => {
+                commande.arg("-t").arg(numero.to_string());
+            }
+            None => {
+                commande.arg("-s").arg(&appareil.serie);
+            }
+        }
+        commande.args(arguments);
+        let sortie = commande.output().map_err(|e| ErreurAdb::Demarrage(e.to_string()))?;
+        let texte = String::from_utf8_lossy(&sortie.stdout).into_owned()
+            + &String::from_utf8_lossy(&sortie.stderr);
+        if sortie.status.success() {
+            Ok(texte)
+        } else {
+            Err(ErreurAdb::Refus(texte.trim().to_owned()))
+        }
+    }
+
     /// Ouvre un service de l'appareil, par exemple `localabstract:nom`.
     pub fn ouvrir(&self, appareil: &Appareil, service: &str) -> Result<TcpStream, ErreurAdb> {
         let mut flux = self.relier()?;

@@ -15,12 +15,15 @@ telephones.liste();                       // téléphones branchés : id, nom, s
 let flux = telephones.ouvrir("android:R58M12ABC"); // marche aussi si le téléphone est absent
 flux.image();                             // dernière image RVBA, en largeur, ou None si absent
 telephones.regler(id, Reglage { rotation: Some(Rotation::R90), ..Default::default() });
+telephones.mettre_a_jour(id);              // ouvre l'écran d'installation sur le téléphone
 ```
 
 - `Telephone::id` est l'identité matérielle à enregistrer dans un modèle.
 - Le téléphone ne filme pour l'ordinateur que tant qu'un `Flux` existe.
 - `Flux::image()` redevient `None` au débranchement, puis reprend seul au retour du même téléphone.
 - `evenements` annonce `Branche`, `Change`, `Debranche` et `Adb`.
+- `Telephone::mise_a_jour` est vrai quand l'APK livré est plus récent. `mettre_a_jour` envoie
+  l'APK et ouvre l'écran d'installation : l'utilisateur confirme sur le téléphone.
 - Aucun appel ne bloque, sauf `Flux::attendre`, qui a un délai.
 
 ## adb

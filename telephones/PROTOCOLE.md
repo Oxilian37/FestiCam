@@ -34,7 +34,7 @@ Un genre inconnu est ignoré. Un champ JSON inconnu est ignoré.
 
 | Genre | Nom | Contenu |
 |---|---|---|
-| 1 | `PRESENTATION` | JSON : `nom`, `fabricant`, `modele`, `android` (niveau d'API), `application` (version), `identifiant` (`ANDROID_ID`) |
+| 1 | `PRESENTATION` | JSON : `nom`, `fabricant`, `modele`, `android` (niveau d'API), `application` (version), `numero` (`versionCode`), `identifiant` (`ANDROID_ID`) |
 | 2 | `ETAT` | JSON, voir plus bas. Envoyé à la connexion puis à chaque changement |
 | 3 | `FORMAT` | `u8` codec (1 = H.264 Annexe B, 2 = JPEG), `u16` largeur, `u16` hauteur, puis SPS et PPS en H.264 |
 | 4 | `IMAGE` | `u64` horodatage en µs (horloge du téléphone), `u8` drapeaux (bit 0 : image clé), puis les données |

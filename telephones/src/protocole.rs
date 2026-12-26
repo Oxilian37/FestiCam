@@ -32,6 +32,8 @@ pub struct Presentation {
     pub modele: String,
     pub android: u32,
     pub application: String,
+    /// `versionCode` de l'application. Absent des toutes premières versions.
+    pub numero: u32,
     pub identifiant: String,
 }
 

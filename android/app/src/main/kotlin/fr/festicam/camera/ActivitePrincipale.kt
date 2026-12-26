@@ -353,6 +353,11 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
             .put("modele", Build.MODEL)
             .put("android", Build.VERSION.SDK_INT)
             .put("application", infos.versionName)
+            .put(
+                "numero",
+                if (Build.VERSION.SDK_INT >= 28) infos.longVersionCode.toInt()
+                else @Suppress("DEPRECATION") infos.versionCode,
+            )
             .put("identifiant", identifiant ?: "")
         return Protocole.message(Protocole.PRESENTATION, json.toString())
     }

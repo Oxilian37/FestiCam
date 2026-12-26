@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -31,9 +33,11 @@ jobs:
         run: android/preparer-cle.sh
 
       - name: Compiler et analyser
-        env:
-          NUMERO_COMPILATION: ${{ github.run_number }}
-        run: cd android && ./gradlew --console=plain assembleRelease lintRelease
+        # Même numéro dans les deux workflows du même commit : l'APK livré avec le programme
+        # d'essai doit être celui que l'utilisateur installe.
+        run: |
+          echo "NUMERO_COMPILATION=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          cd android && ./gradlew --console=plain assembleRelease lintRelease
 
       - name: Vérifier la signature
         run: |

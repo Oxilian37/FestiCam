@@ -11,6 +11,9 @@ trap 'rm -rf "$racine"' EXIT
 paquet="$racine/$nom"
 
 install -Dm755 target/release/examples/essai-telephones "$paquet/usr/bin/$nom"
+apk=${APK:-../android/app/build/outputs/apk/release/app-release.apk}
+[ -f "$apk" ] || { echo "APK introuvable : $apk"; exit 1; }
+install -Dm644 "$apk" "$paquet/usr/share/festicam-essai-telephones/FestiCam-Camera.apk"
 install -d "$paquet/usr/share/applications" "$paquet/DEBIAN" dist
 cat > "$paquet/usr/share/applications/$nom.desktop" <<'BUREAU'
 [Desktop Entry]

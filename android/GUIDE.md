@@ -30,7 +30,14 @@ Quand vous ne vous servez plus du téléphone comme caméra, vous pouvez le dés
    **Installer quand même** : l'application ne vient pas du Play Store, il ne la connaît donc pas.
 5. Ouvrir **FestiCam Caméra** et autoriser l'appareil photo.
 
-Pour une mise à jour, refaire les étapes 1, 2 et 4 par-dessus la version en place.
+## Mise à jour
+
+Quand le téléphone est branché et que FestiCam a une version plus récente, FestiCam propose la
+mise à jour. Acceptez-la sur l'ordinateur, puis confirmez l'installation sur le téléphone. La
+nouvelle version s'installe par-dessus l'ancienne.
+
+Tant que la clé de signature définitive n'est pas en place, Android refuse cette mise à jour :
+désinstallez d'abord l'application, puis réinstallez-la comme ci-dessus.
 
 ## 3. Brancher
 
