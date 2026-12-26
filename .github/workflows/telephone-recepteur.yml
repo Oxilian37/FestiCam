@@ -1,0 +1,258 @@
+name: Réception des téléphones
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["android/**", "telephones/**", ".github/workflows/telephone-*.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    working-directory: telephones
+
+jobs:
+  apk:
+    name: APK pour l'essai
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Préparer la clé de signature
+        env:
+          CLE_ANDROID: ${{ secrets.CLE_ANDROID }}
+        run: android/preparer-cle.sh
+      - name: Compiler l'APK
+        run: |
+          echo "NUMERO_COMPILATION=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          (cd android && ./gradlew --console=plain assembleRelease)
+          mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/FestiCam-Camera.apk
+          android/verifier-signature.sh dist/FestiCam-Camera.apk
+      - name: Déposer l'APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-essai
+          path: dist/FestiCam-Camera.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows (programme d'essai)
+    needs: apk
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk-essai
+          path: telephones/dist/apk
+      - name: Installer Rust
+        shell: bash
+        run: outils/installer-rust.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: telephones
+      - name: Compiler et tester
+        shell: pwsh
+        run: |
+          cargo build --release --locked --example essai-telephones
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked --lib --tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Construire l'installateur
+        shell: pwsh
+        run: |
+          emballage\windows\recuperer-adb.ps1 dist\windows
+          Copy-Item target\release\examples\essai-telephones.exe dist\windows\
+          Copy-Item dist\apk\FestiCam-Camera.apk dist\windows\
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" emballage\windows\essai.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Installer, chercher un téléphone, désinstaller
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $installation = Start-Process dist\FestiCam-Essai-Telephones.exe -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$env:RUNNER_TEMP\installation.log"
+          if ($installation.ExitCode) { Get-Content "$env:RUNNER_TEMP\installation.log"; throw "installation : code $($installation.ExitCode)" }
+          $dossier = "$env:LOCALAPPDATA\Programs\FestiCam Essai Telephones"
+          Get-ChildItem $dossier -Recurse | Format-Table Name, Length
+
+          # PATH réduit à Windows et sans SDK Android : seul l'adb livré peut servir.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:ANDROID_HOME, Env:ANDROID_SDK_ROOT -ErrorAction SilentlyContinue
+          $rapport = "$env:RUNNER_TEMP\windows.json"
+          $essai = Start-Process "$dossier\essai-telephones.exe" -PassThru -Wait -ArgumentList "--compte-rendu", $rapport, "--secondes", "8", "--telephones", "0"
+          Get-Content $rapport
+          if ($essai.ExitCode) { throw "essai : code $($essai.ExitCode)" }
+          if ((Get-Content $rapport | ConvertFrom-Json).probleme) { throw "adb ne fonctionne pas" }
+          Start-Sleep 2
+          if (Get-Process adb -ErrorAction SilentlyContinue) { throw "adb est resté en marche" }
+
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          $fenetre = Start-Process "$dossier\essai-telephones.exe" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\fenetre-windows.txt"
+          Start-Sleep 10
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $cadre = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $capture = New-Object System.Drawing.Bitmap $cadre.Width, $cadre.Height
+          [System.Drawing.Graphics]::FromImage($capture).CopyFromScreen($cadre.Location, [System.Drawing.Point]::Empty, $cadre.Size)
+          $capture.Save("$env:RUNNER_TEMP\fenetre-windows.png")
+          $fenetre.Refresh()
+          Get-Content "$env:RUNNER_TEMP\fenetre-windows.txt"
+          if ($fenetre.HasExited -or $fenetre.MainWindowHandle -eq 0) { throw "la fenêtre ne s'ouvre pas" }
+          # Fermeture brutale : adb reste en marche, la désinstallation doit s'en charger.
+          if (-not $fenetre.HasExited) { $fenetre.Kill() }
+
+          $desinstallation = Start-Process "$dossier\unins000.exe" -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          if ($desinstallation.ExitCode) { throw "désinstallation : code $($desinstallation.ExitCode)" }
+          Start-Sleep 3
+          if (Test-Path "$dossier\adb.exe") { throw "adb.exe n'a pas été désinstallé" }
+      - name: Déposer l'installateur
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Essai-Windows
+          path: telephones/dist/FestiCam-Essai-Telephones.exe
+          archive: false
+          if-no-files-found: error
+      - name: Déposer le compte rendu
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-telephones-windows
+          path: |
+            ${{ runner.temp }}/windows.json
+            ${{ runner.temp }}/fenetre-windows.png
+            ${{ runner.temp }}/fenetre-windows.txt
+            ${{ runner.temp }}/installation.log
+
+  linux:
+    name: Linux (programme d'essai)
+    needs: apk
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk-essai
+          path: telephones/dist/apk
+      - name: Installer les outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon-dev dpkg-dev xvfb
+          outils/installer-rust.sh --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: telephones
+      - name: Style et analyse
+        run: cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Compiler et tester
+        run: cargo build --release --locked --example essai-telephones && cargo test --release --locked --lib --tests
+      - name: Construire et installer le paquet
+        run: |
+          APK=dist/apk/FestiCam-Camera.apk emballage/linux/construire-deb.sh
+          sudo apt-get install -y ./dist/*.deb
+          test -f /usr/share/festicam-essai-telephones/FestiCam-Camera.apk
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT PATH=/usr/bin:/bin \
+            festicam-essai-telephones --compte-rendu "$RUNNER_TEMP/linux.json" --secondes 5 --telephones 0
+          grep -q '"probleme": null' "$RUNNER_TEMP/linux.json"
+      - name: Déposer le paquet
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Essai-Linux
+          path: telephones/dist/*.deb
+          archive: false
+          if-no-files-found: error
+      - name: Transmettre le programme aux émulateurs
+        uses: actions/upload-artifact@v7
+        with:
+          name: programme-essai
+          path: telephones/target/release/examples/essai-telephones
+          retention-days: 1
+
+  emulateurs:
+    name: Android ${{ matrix.nom }}
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nom: "5.0", images: "21;default;x86" }
+          - { nom: "9", images: "28;default;x86_64" }
+          - { nom: "16", images: "36;default;x86_64", camera: virtualscene }
+          - { nom: "5.0 et 9 ensemble", images: "21;default;x86 28;default;x86_64" }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: programme-essai
+          path: programme
+      - name: Donner accès à l'accélération
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get install -y -qq libxkbcommon0
+      - name: Libérer de la place
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost "$ANDROID_HOME/ndk" && df -h /
+      - name: Compiler l'APK
+        working-directory: android
+        run: |
+          echo "NUMERO_COMPILATION=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          ./gradlew --console=plain assembleRelease
+      - name: Essayer
+        timeout-minutes: 15
+        env:
+          CAMERA_ARRIERE: ${{ matrix.camera || 'emulated' }}
+          IMAGES: ${{ matrix.images }}
+        run: |
+          chmod +x ../programme/essai-telephones
+          outils/essai-emulateurs.sh ../android/app/build/outputs/apk/release/app-release.apk \
+            ../programme/essai-telephones "$RUNNER_TEMP/rapport" $IMAGES
+      - name: Déposer le compte rendu
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulateurs ${{ matrix.nom }}
+          path: ${{ runner.temp }}/rapport
+
+  macos:
+    name: macOS (compilation seule)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer Rust
+        run: outils/installer-rust.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: telephones
+      - name: Vérifier la compilation
+        run: cargo check --locked --all-targets
