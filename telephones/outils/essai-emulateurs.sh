@@ -28,6 +28,9 @@ for image in "$@"; do
   # sdkmanager lit la licence sur l'entrée standard ; `yes` finit en SIGPIPE, sans gravité.
   (yes || true) | sdkmanager "emulator" "platform-tools" "system-images;android-$image" >/dev/null
   echo no | avdmanager create avd --force -n "$nom" -k "system-images;android-$image" -d "pixel" >/dev/null
+  # Par défaut, chaque téléphone virtuel réserve plus de 7 Go.
+  sed -i '/^disk.dataPartition.size/d' "$ANDROID_AVD_HOME/$nom.avd/config.ini"
+  echo "disk.dataPartition.size=2G" >>"$ANDROID_AVD_HOME/$nom.avd/config.ini"
   emulator -avd "$nom" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
     -gpu swiftshader_indirect -camera-back "${CAMERA_ARRIERE:-emulated}" -camera-front emulated \
     -memory 2048 >"$rapport/emulator-$port.txt" 2>&1 &
@@ -47,6 +50,8 @@ for i in "${!series[@]}"; do
     sleep 2
   done
   adb -s "$serie" shell getprop ro.build.version.release
+  # « L'interface système ne répond pas » recouvrirait l'application sur une machine lente.
+  adb -s "$serie" shell settings put global hide_error_dialogs 1
   # Android 5.0 met parfois encore quelques secondes à accepter une installation.
   for essai in 1 2 3 4 5 6; do
     adb -s "$serie" install -r "$apk" && break
