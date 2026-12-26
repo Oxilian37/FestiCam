@@ -16,10 +16,16 @@ thiserror = "2"
 zune-jpeg = "0.5"
 
 [dev-dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 env_logger = "0.11"
 png = "0.18"
 serde_json = "1"
+
+[target.'cfg(not(windows))'.dev-dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+
+# Sous Windows, OpenGL dépend du pilote graphique ; DirectX 12 est toujours là.
+[target.'cfg(windows)'.dev-dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu"] }
 
 [profile.dev.package."*"]
 opt-level = 2
