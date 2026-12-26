@@ -7,14 +7,17 @@ set -euo pipefail
 apk=$(realpath "$1"); programme=$(realpath "$2"); rapport=$3; shift 3
 mkdir -p "$rapport"; rapport=$(realpath "$rapport")
 outils="$ANDROID_HOME/cmdline-tools/latest/bin"
+# avdmanager et l'émulateur n'ont pas le même dossier par défaut quand XDG_CONFIG_HOME existe.
+export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+mkdir -p "$ANDROID_AVD_HOME"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$outils:$PATH"
 
 application=fr.festicam.camera
-series=()
+series=(); processus=()
 fin() {
   for serie in "${series[@]}"; do
-    adb -s "$serie" logcat -d -v time >"$rapport/$serie.log" 2>/dev/null || true
-    adb -s "$serie" emu kill >/dev/null 2>&1 || true
+    timeout 20 adb -s "$serie" logcat -d -v time >"$rapport/$serie.log" 2>/dev/null || true
+    timeout 10 adb -s "$serie" emu kill >/dev/null 2>&1 || true
   done
 }
 trap fin EXIT
@@ -28,15 +31,21 @@ for image in "$@"; do
   emulator -avd "$nom" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
     -gpu swiftshader_indirect -camera-back "${CAMERA_ARRIERE:-emulated}" -camera-front emulated \
     -memory 2048 >"$rapport/emulator-$port.txt" 2>&1 &
+  processus+=($!)
   series+=("emulator-$port")
   port=$((port + 2))
 done
 
-for serie in "${series[@]}"; do
+for i in "${!series[@]}"; do
+  serie=${series[$i]}
   echo "Démarrage de $serie"
-  timeout 420 bash -c "
-    adb -s $serie wait-for-device
-    until [ \"\$(adb -s $serie shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 2; done"
+  limite=$((SECONDS + 420))
+  until [ "$(timeout 10 adb -s "$serie" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+    if ! kill -0 "${processus[$i]}" 2>/dev/null || [ $SECONDS -gt $limite ]; then
+      echo "::error::$serie n'a pas démarré"; cat "$rapport/emulator-${serie#emulator-}.txt"; exit 1
+    fi
+    sleep 2
+  done
   adb -s "$serie" shell getprop ro.build.version.release
   # Android 5.0 met parfois encore quelques secondes à accepter une installation.
   for essai in 1 2 3 4 5 6; do
@@ -46,7 +55,7 @@ for serie in "${series[@]}"; do
   done
   api=$(adb -s "$serie" shell getprop ro.build.version.sdk | tr -d '\r')
   [ "$api" -ge 23 ] && adb -s "$serie" shell pm grant $application android.permission.CAMERA
-  adb -s "$serie" shell am start -W -n $application/.ActivitePrincipale
+  timeout 90 adb -s "$serie" shell am start -W -n $application/.ActivitePrincipale
 done
 sleep 5
 
@@ -69,7 +78,7 @@ essai image --secondes 25 &
 attente=$!
 sleep 15
 for serie in "${series[@]}"; do
-  adb -s "$serie" exec-out screencap -p >"$rapport/$serie.png" || true
+  timeout 30 adb -s "$serie" exec-out screencap -p >"$rapport/$serie.png" || true
 done
 wait $attente || { tail -60 "$rapport/image.txt"; exit 1; }
 resumer image
