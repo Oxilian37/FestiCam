@@ -129,7 +129,10 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
         val pleine = try {
             trouver(objectif)?.let { (_, fiche) ->
                 val taille = choisirTaille(fiche, Qualite.P1080.hauteur)
-                taille.height >= Qualite.P1080.hauteur && large(taille) && Encodeur.accepte(1920, 1080)
+                val camera = taille.height >= Qualite.P1080.hauteur && large(taille)
+                val encodeur = Encodeur.accepte(1920, 1080)
+                Log.i(TAG, "1080p, ${objectif.code} : caméra $taille, encodeur $encodeur")
+                camera && encodeur
             } ?: false
         } catch (e: CameraAccessException) {
             Log.w(TAG, "qualités de la caméra", e)
