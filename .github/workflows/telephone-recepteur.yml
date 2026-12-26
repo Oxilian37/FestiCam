@@ -49,6 +49,7 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" emballage\windows\essai.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Installer, chercher un téléphone, désinstaller
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $installation = Start-Process dist\FestiCam-Essai-Telephones.exe -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$env:RUNNER_TEMP\installation.log"
@@ -170,6 +171,7 @@ jobs:
         working-directory: android
         run: ./gradlew --console=plain assembleRelease
       - name: Essayer
+        timeout-minutes: 15
         env:
           CAMERA_ARRIERE: ${{ matrix.camera || 'emulated' }}
           IMAGES: ${{ matrix.images }}
