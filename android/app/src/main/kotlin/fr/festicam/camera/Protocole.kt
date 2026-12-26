@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 /** Voir telephones/PROTOCOLE.md. */
 object Protocole {
     const val ADRESSE = "festicam-camera"
-    const val VERSION = 1
+    const val VERSION = 2
     const val TAILLE_ENTETE = 5
     const val TAILLE_MAX = 8 * 1024 * 1024
     val MARQUE = "FESTICAM".toByteArray(Charsets.US_ASCII)
@@ -43,9 +43,9 @@ object Protocole {
                 .put(configuration).array(),
         )
 
-    fun image(horodatageUs: Long, cle: Boolean, quartsDeTour: Int, donnees: ByteBuffer): ByteArray =
-        ByteBuffer.allocate(TAILLE_ENTETE + 10 + donnees.remaining())
-            .put(IMAGE.toByte()).putInt(10 + donnees.remaining())
-            .putLong(horodatageUs).put(if (cle) 1 else 0).put(quartsDeTour.toByte())
+    fun image(horodatageUs: Long, cle: Boolean, donnees: ByteBuffer): ByteArray =
+        ByteBuffer.allocate(TAILLE_ENTETE + 9 + donnees.remaining())
+            .put(IMAGE.toByte()).putInt(9 + donnees.remaining())
+            .putLong(horodatageUs).put(if (cle) 1 else 0)
             .put(donnees).array()
 }

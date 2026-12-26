@@ -1,4 +1,4 @@
-//! H.264 ou JPEG vers des pixels RVBA, redressés.
+//! H.264 ou JPEG vers des pixels RVBA.
 
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig};
@@ -52,10 +52,9 @@ impl Decodeur {
     pub fn decoder(
         &mut self,
         donnees: &[u8],
-        quarts_de_tour: u8,
         montrer: bool,
     ) -> Result<Option<Pixels>, ErreurDecodage> {
-        let droits = match &mut self.0 {
+        let pixels = match &mut self.0 {
             Moteur::H264(decodeur) => {
                 let Some(image) = decodeur.decode(donnees)? else { return Ok(None) };
                 if !montrer {
@@ -77,74 +76,19 @@ impl Decodeur {
                 Pixels { largeur: largeur as u32, hauteur: hauteur as u32, rvba }
             }
         };
-        Ok(Some(tourner(droits, quarts_de_tour)))
+        Ok(Some(pixels))
     }
-}
-
-/// Tourne l'image du nombre donné de quarts de tour horaires.
-fn tourner(pixels: Pixels, quarts: u8) -> Pixels {
-    let quarts = quarts % 4;
-    if quarts == 0 {
-        return pixels;
-    }
-    let (l, h) = (pixels.largeur as usize, pixels.hauteur as usize);
-    let (source, _) = pixels.rvba.as_chunks::<4>();
-    if quarts == 2 {
-        let rvba = source.iter().rev().flatten().copied().collect();
-        return Pixels { rvba, ..pixels };
-    }
-    let mut rvba = vec![0; pixels.rvba.len()];
-    let (sortie, _) = rvba.as_chunks_mut::<4>();
-    // Par blocs : lire une colonne entière d'un coup viderait le cache à chaque pixel.
-    const BLOC: usize = 16;
-    for bloc_y in (0..h).step_by(BLOC) {
-        for bloc_x in (0..l).step_by(BLOC) {
-            for y in bloc_y..(bloc_y + BLOC).min(h) {
-                for x in bloc_x..(bloc_x + BLOC).min(l) {
-                    let (nx, ny) = if quarts == 1 { (h - 1 - y, x) } else { (y, l - 1 - x) };
-                    sortie[ny * h + nx] = source[y * l + x];
-                }
-            }
-        }
-    }
-    Pixels { largeur: h as u32, hauteur: l as u32, rvba }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn image(largeur: u32, hauteur: u32, valeurs: &[u8]) -> Pixels {
-        Pixels { largeur, hauteur, rvba: valeurs.iter().flat_map(|v| [*v; 4]).collect() }
-    }
-
-    #[test]
-    fn tourne_dans_le_sens_horaire() {
-        // 1 2 3      4 1
-        // 4 5 6  ->  5 2
-        //            6 3
-        let depart = image(3, 2, &[1, 2, 3, 4, 5, 6]);
-        assert_eq!(tourner(depart.clone(), 0), depart);
-        assert_eq!(tourner(depart.clone(), 1), image(2, 3, &[4, 1, 5, 2, 6, 3]));
-        assert_eq!(tourner(depart.clone(), 2), image(3, 2, &[6, 5, 4, 3, 2, 1]));
-        assert_eq!(tourner(depart, 3), image(2, 3, &[3, 6, 2, 5, 1, 4]));
-    }
-
-    #[test]
-    fn quatre_quarts_de_tour_reviennent_au_depart() {
-        let depart = image(37, 21, &(0..777).map(|i| i as u8).collect::<Vec<_>>());
-        let mut tournee = depart.clone();
-        for _ in 0..4 {
-            tournee = tourner(tournee, 1);
-        }
-        assert_eq!(tournee, depart);
-    }
-
     #[test]
     fn des_donnees_abimees_ne_font_pas_planter() {
         let mut jpeg = Decodeur::nouveau(Codec::Jpeg, &[]).unwrap();
-        assert!(jpeg.decoder(&[0xff, 0xd8, 1, 2, 3], 0, true).is_err());
+        assert!(jpeg.decoder(&[0xff, 0xd8, 1, 2, 3], true).is_err());
         let mut h264 = Decodeur::nouveau(Codec::H264, &[]).unwrap();
-        let _ = h264.decoder(&[0, 0, 0, 1, 0x65, 1, 2, 3], 0, true);
+        let _ = h264.decoder(&[0, 0, 0, 1, 0x65, 1, 2, 3], true);
     }
 }

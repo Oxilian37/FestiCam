@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 pub use adb::ErreurAdb;
 pub use decodeur::Pixels;
-pub use protocole::{EtatTelephone, Objectif, Presentation, Qualite, Reglage, Video};
+pub use protocole::{EtatTelephone, Objectif, Presentation, Qualite, Reglage, Rotation, Video};
 
 use adb::{Adb, Appareil};
 use session::Session;
@@ -99,7 +99,7 @@ pub enum Evenement {
 #[error("ce téléphone n'est pas relié")]
 pub struct NonRelie;
 
-/// Une image reçue, déjà redressée.
+/// Une image reçue, toujours plus large que haute.
 #[derive(Debug, Clone)]
 pub struct Image {
     /// Augmente à chaque image d'un même téléphone.

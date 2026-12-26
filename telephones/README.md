@@ -13,8 +13,8 @@ let (telephones, evenements) =
 
 telephones.liste();                       // téléphones branchés : id, nom, situation, réglages
 let flux = telephones.ouvrir("android:R58M12ABC"); // marche aussi si le téléphone est absent
-flux.image();                             // dernière image RVBA redressée, ou None si absent
-telephones.regler(id, Reglage { objectif: Some(Objectif::Avant), qualite: None });
+flux.image();                             // dernière image RVBA, en largeur, ou None si absent
+telephones.regler(id, Reglage { rotation: Some(Rotation::R90), ..Default::default() });
 ```
 
 - `Telephone::id` est l'identité matérielle à enregistrer dans un modèle.

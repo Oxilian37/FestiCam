@@ -15,7 +15,7 @@
     <string name="camera_arriere">Caméra arrière</string>
     <string name="camera_avant">Caméra avant</string>
     <string name="qualite">Qualité : %1$s</string>
-    <string name="qualite_hd">HD</string>
-    <string name="qualite_moyenne">Moyenne</string>
-    <string name="qualite_basse">Basse</string>
+    <string name="rotation">Rotation : %1$d°</string>
+    <string name="miroir_actif">Miroir : oui</string>
+    <string name="miroir_inactif">Miroir : non</string>
 </resources>

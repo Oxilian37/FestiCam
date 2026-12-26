@@ -27,11 +27,23 @@ enum class Objectif(val code: String, val nom: Int, val facing: Int) {
     AVANT("avant", R.string.camera_avant, CameraMetadata.LENS_FACING_FRONT),
 }
 
-enum class Qualite(val code: String, val nom: Int, val hauteur: Int) {
-    HD("hd", R.string.qualite_hd, 720),
-    MOYENNE("moyenne", R.string.qualite_moyenne, 576),
-    BASSE("basse", R.string.qualite_basse, 432),
+enum class Qualite(val hauteur: Int) {
+    P1080(1080),
+    P720(720),
+    P576(576),
+    P432(432);
+
+    /** Sert aussi de nom à l'écran. */
+    val code = "${hauteur}p"
 }
+
+/** @param rotation degrés horaires ajoutés à l'image droite : 0, 90, 180 ou 270 */
+data class Reglages(
+    val objectif: Objectif = Objectif.ARRIERE,
+    val qualite: Qualite = Qualite.P720,
+    val rotation: Int = 0,
+    val miroir: Boolean = false,
+)
 
 enum class ErreurCamera(val code: String) {
     PERMISSION("permission"),
@@ -53,7 +65,7 @@ interface Destination {
     fun format(codec: Int, largeur: Int, hauteur: Int, configuration: ByteArray)
 
     /** Renvoie faux quand une image clé est attendue. */
-    fun image(horodatageUs: Long, cle: Boolean, quartsDeTour: Int, donnees: ByteBuffer): Boolean
+    fun image(horodatageUs: Long, cle: Boolean, donnees: ByteBuffer): Boolean
 }
 
 /**
@@ -74,16 +86,13 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
     private var source: Source? = null
     private var ouverture = 0
     private var voulue = false
-    private var objectif = Objectif.ARRIERE
-    private var qualite = Qualite.HD
+    private var reglages = Reglages()
+    private var tailleCamera: Size? = null
     private var etat = EtatMoteur()
 
     private var apercuLargeur = 0
     private var apercuHauteur = 0
     private var quartsAffichage = 0
-
-    @Volatile
-    private var inclinaison = 0
 
     @Volatile
     private var destination: Destination? = null
@@ -115,19 +124,52 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
         emptyList()
     }
 
-    fun ouvrir(objectif: Objectif, qualite: Qualite) = poignee.post {
-        val change = objectif != this.objectif
-        val qualiteChange = qualite != this.qualite
-        this.objectif = objectif
-        this.qualite = qualite
-        if (!voulue || change) {
+    /** Le 1080p n'est proposé que si la caméra et l'encodeur l'acceptent tous les deux. */
+    fun qualitesPossibles(objectif: Objectif): List<Qualite> {
+        val pleine = try {
+            trouver(objectif)?.let { (_, fiche) ->
+                val taille = choisirTaille(fiche, Qualite.P1080.hauteur)
+                taille.height >= Qualite.P1080.hauteur && large(taille) && Encodeur.accepte(1920, 1080)
+            } ?: false
+        } catch (e: CameraAccessException) {
+            Log.w(TAG, "qualités de la caméra", e)
+            false
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "qualités de la caméra", e)
+            false
+        }
+        return Qualite.entries.filter { it != Qualite.P1080 || pleine }
+    }
+
+    fun ouvrir(nouveaux: Reglages) = poignee.post {
+        val anciens = reglages
+        reglages = nouveaux
+        if (!voulue || nouveaux.objectif != anciens.objectif || autreTaille()) {
             voulue = true
             fermerCamera()
             ouvrirCamera()
-        } else if (qualiteChange) {
+        } else if (nouveaux.qualite != anciens.qualite) {
             relancerEncodeur()
         }
     }
+
+    private fun autreTaille(): Boolean = try {
+        val fiche = trouver(reglages.objectif)?.second
+        fiche != null && tailleCamera != null && choisirTaille(fiche, hauteurUtile()) != tailleCamera
+    } catch (_: CameraAccessException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
+    /** Tournée d'un quart de tour, l'image est recadrée : il faut partir de plus de détails. */
+    private fun hauteurUtile() =
+        if (reglages.rotation % 180 != 0) Qualite.P1080.hauteur else reglages.qualite.hauteur
+
+    private fun trouver(objectif: Objectif): Pair<String, CameraCharacteristics>? =
+        gestionnaire.cameraIdList.asSequence()
+            .map { it to gestionnaire.getCameraCharacteristics(it) }
+            .firstOrNull { (_, fiche) -> fiche.get(CameraCharacteristics.LENS_FACING) == objectif.facing }
 
     fun fermer() = poignee.post {
         voulue = false
@@ -153,11 +195,6 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
 
     /** @param rotationAffichage valeur de `Display.getRotation()` */
     fun orienter(rotationAffichage: Int) = poignee.post { quartsAffichage = (4 - rotationAffichage) % 4 }
-
-    /** @param degres rotation horaire du téléphone : 0, 90, 180 ou 270 */
-    fun incliner(degres: Int) {
-        inclinaison = degres
-    }
 
     fun diffuser(vers: Destination?) = poignee.post {
         if (vers === destination) return@post
@@ -205,22 +242,20 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
         val rendu = obtenirRendu() ?: return
         val numero = ++ouverture
         try {
-            val identifiant = gestionnaire.cameraIdList.firstOrNull {
-                gestionnaire.getCameraCharacteristics(it)
-                    .get(CameraCharacteristics.LENS_FACING) == objectif.facing
-            }
-            if (identifiant == null) {
+            val trouvee = trouver(reglages.objectif)
+            if (trouvee == null) {
                 changer(EtatMoteur(erreur = ErreurCamera.ABSENTE))
                 return
             }
-            val fiche = gestionnaire.getCameraCharacteristics(identifiant)
-            val taille = choisirTaille(fiche)
+            val (identifiant, fiche) = trouvee
+            val taille = choisirTaille(fiche, hauteurUtile())
+            tailleCamera = taille
             rendu.texture.setDefaultBufferSize(taille.width, taille.height)
             source = Source(
                 taille.width.toFloat() / taille.height,
                 taille.height,
                 fiche.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
-                objectif == Objectif.AVANT,
+                reglages.objectif == Objectif.AVANT,
             )
             Log.i(
                 TAG,
@@ -350,15 +385,22 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
             .maxWithOrNull(compareBy({ ips(it.upper) }, { -abs(ips(it.lower) - 15) }))
     }
 
-    private fun choisirTaille(fiche: CameraCharacteristics): Size {
+    private fun large(t: Size) = abs(t.width.toFloat() / t.height - 16f / 9f) < 0.05f
+
+    /** La plus petite taille qui atteint [hauteur], en 16/9 si possible, sinon la plus grande. */
+    private fun choisirTaille(fiche: CameraCharacteristics, hauteur: Int): Size {
         val tailles = fiche.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
         if (tailles.isEmpty()) return Size(640, 480)
-        val assezGrandes = tailles.filter { it.height >= HAUTEUR_CAMERA && it.height <= 1088 }
-        fun large(t: Size) = abs(t.width.toFloat() / t.height - 16f / 9f) < 0.05f
-        return assezGrandes.filter(::large).minByOrNull { it.width * it.height }
-            ?: assezGrandes.minByOrNull { it.width * it.height }
-            ?: tailles.maxBy { it.width * it.height }
+        val permises = tailles.filter { it.height <= HAUTEUR_CAMERA_MAX }
+        val larges = permises.filter(::large)
+        fun suffisante(parmi: List<Size>, minimum: Int) =
+            parmi.filter { it.height >= minimum }.minByOrNull { it.width * it.height }
+        return suffisante(larges, maxOf(hauteur, HAUTEUR_CAMERA))
+            ?: suffisante(larges, HAUTEUR_CAMERA)
+            ?: suffisante(permises, HAUTEUR_CAMERA)
+            ?: permises.maxByOrNull { it.width * it.height }
+            ?: tailles.minBy { it.width * it.height }
     }
 
     private fun fermerCamera() {
@@ -374,6 +416,7 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
         sortieCamera?.release()
         sortieCamera = null
         source = null
+        tailleCamera = null
     }
 
     // --- Images ---
@@ -384,25 +427,26 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
         val source = source ?: return
         if (session == null) return
         val maintenant = System.nanoTime()
+        val versNaturel = Orientation.sortieVersNaturel(
+            source, quartsAffichage, reglages.rotation, reglages.miroir,
+        )
         encodeur?.let { actuel ->
-            val accepte = rendu.dessinerEncodeur(source, actuel.largeur, actuel.hauteur, maintenant)
+            val accepte = rendu.dessinerEncodeur(actuel.largeur, actuel.hauteur, versNaturel, maintenant)
             tempsEncodeur += System.nanoTime() - maintenant
             imagesSoumises++
             surveiller(accepte)
-        } ?: envoyerJpeg(rendu, source, maintenant)
-        rendu.dessinerApercu(source, apercuLargeur, apercuHauteur, quartsAffichage)
+        } ?: envoyerJpeg(rendu, versNaturel, maintenant)
+        rendu.dessinerApercu(source, apercuLargeur, apercuHauteur, versNaturel)
     }
 
-    private fun envoyerJpeg(rendu: Rendu, source: Source, maintenant: Long) {
+    private fun envoyerJpeg(rendu: Rendu, versNaturel: FloatArray, maintenant: Long) {
         val vers = destination ?: return
         val choisi = paliers.getOrNull(palier)?.takeIf { it.nom == null } ?: return
         if (maintenant - derniereJpeg < INTERVALLE_JPEG_NS) return
         derniereJpeg = maintenant
-        val donnees = rendu.dessinerJpeg(source, choisi.largeur, choisi.hauteur)
-        vers.image(maintenant / 1000, true, quarts(source), ByteBuffer.wrap(donnees))
+        val donnees = rendu.dessinerJpeg(choisi.largeur, choisi.hauteur, versNaturel)
+        vers.image(maintenant / 1000, true, ByteBuffer.wrap(donnees))
     }
-
-    private fun quarts(source: Source) = Orientation.quartsPourRedresser(source, inclinaison)
 
     /** Passe au palier suivant si l'encodeur se tait ou retient la caméra trop longtemps. */
     private fun surveiller(accepte: Boolean) {
@@ -416,7 +460,7 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
             } else if (moyenneMs > ATTENTE_ENCODEUR_MAX_MS || imagesSorties < imagesSoumises * 2 / 3) {
                 baisser("$moyenneMs ms par image, $imagesSorties sorties pour $imagesSoumises")
             } else {
-                paliersConnus[objectif to qualite] = palier
+                paliersConnus[reglages.objectif to reglages.qualite] = palier
             }
             remettreCompteurs()
         }
@@ -437,13 +481,13 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
         if (destination == null || session == null) return
         val seizeNeuviemes = abs(source.rapport - 16f / 9f) < 0.05f
         // Agrandir l'image de la caméra n'apporterait rien.
-        val plafond = minOf(qualite.hauteur, source.hauteur)
+        val plafond = minOf(reglages.qualite.hauteur, source.hauteur)
         val hauteurs = (if (seizeNeuviemes) HAUTEURS else HAUTEURS_4_3).filter { it <= plafond }
         fun largeur(hauteur: Int) = if (seizeNeuviemes) hauteur * 16 / 9 else hauteur * 4 / 3
         paliers = Encodeur.disponibles().flatMap { nom ->
             hauteurs.map { Palier(nom, largeur(it), it) }
         } + Palier(null, largeur(HAUTEUR_JPEG), HAUTEUR_JPEG)
-        palier = paliersConnus[objectif to qualite] ?: 0
+        palier = paliersConnus[reglages.objectif to reglages.qualite] ?: 0
         demarrerPalier()
     }
 
@@ -481,7 +525,9 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
     private fun annoncer(essai: Palier, codec: String) {
         changer(
             etat.copy(
-                video = Video(essai.largeur, essai.hauteur, codec, essai.hauteur < qualite.hauteur),
+                video = Video(
+                    essai.largeur, essai.hauteur, codec, essai.hauteur < reglages.qualite.hauteur,
+                ),
             ),
         )
     }
@@ -500,8 +546,7 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
 
         override fun image(encodeur: Encodeur, horodatageUs: Long, cle: Boolean, donnees: ByteBuffer) {
             imagesSorties++
-            val quarts = source?.let(::quarts) ?: 0
-            if (destination?.image(horodatageUs, cle, quarts, donnees) == false) {
+            if (destination?.image(horodatageUs, cle, donnees) == false) {
                 encodeur.demanderImageCle()
             }
         }
@@ -514,13 +559,16 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
     private companion object {
         const val TAG = "FestiCam"
         const val HAUTEUR_CAMERA = 720
+
+        /** Certains téléphones n'annoncent le 1080p qu'en 1920 x 1088. */
+        const val HAUTEUR_CAMERA_MAX = 1088
         const val PERIODE_SURVEILLANCE_MS = 3000L
         const val ATTENTE_ENCODEUR_MAX_MS = 45L
         const val HAUTEUR_JPEG = 432
         const val INTERVALLE_JPEG_NS = 60_000_000L
 
-        /** Toutes multiples de 16 en 16/9 comme en 4/3 : d'anciens encodeurs exigent des blocs entiers. */
-        val HAUTEURS = listOf(720, 576, 432, 288)
+        /** À part 1080, toutes multiples de 16 : d'anciens encodeurs exigent des blocs entiers. */
+        val HAUTEURS = listOf(1080, 720, 576, 432, 288)
         val HAUTEURS_4_3 = listOf(720, 576, 480, 432, 288)
     }
 }

@@ -61,6 +61,8 @@ for i in "${!series[@]}"; do
   api=$(adb -s "$serie" shell getprop ro.build.version.sdk | tr -d '\r')
   [ "$api" -ge 23 ] && adb -s "$serie" shell pm grant $application android.permission.CAMERA
   timeout 90 adb -s "$serie" shell am start -W -n $application/.ActivitePrincipale
+  # Couche aussi le téléphone virtuel dans son décor : l'image doit alors arriver droite.
+  adb -s "$serie" emu rotate >/dev/null
 done
 sleep 5
 
@@ -109,23 +111,24 @@ toucher() {
   echo "::error::$serie : « $attribut » n'est pas à l'écran"; return 1
 }
 reglages_de() {
-  jq -r --arg id "android:$2" '.telephones[] | select(.id == $id).telephone.etat | "\(.objectif) \(.qualite)"' "$rapport/$1.json"
+  jq -r --arg id "android:$2" '.telephones[] | select(.id == $id).telephone.etat | "\(.objectif) \(.qualite) \(.rotation) \(.miroir)"' "$rapport/$1.json"
 }
 essai telephone --secondes 60 &
 attente=$!
 sleep 5
 for serie in "${series[@]}"; do
-  toucher "$serie" 'resource-id="fr.festicam.camera:id/objectif"'
-  toucher "$serie" 'resource-id="fr.festicam.camera:id/qualite"'
-  toucher "$serie" 'text="Basse"'
+  for bouton in objectif rotation miroir qualite; do
+    toucher "$serie" "resource-id=\"fr.festicam.camera:id/$bouton\""
+  done
+  toucher "$serie" 'text="432p"'
 done
 wait $attente || { tail -60 "$rapport/telephone.txt"; exit 1; }
 resumer telephone
 for serie in "${series[@]}"; do
   avant=$(reglages_de reglages "$serie"); apres=$(reglages_de telephone "$serie")
   echo "$serie : $avant, puis $apres"
-  [ "${avant% *}" != "${apres% *}" ] && [ "${apres#* }" = basse ] \
-    || { echo "::error::$serie : le réglage touché n'est pas arrivé"; exit 1; }
+  [ "$avant" = "arriere 720p 0 false" ] && [ "$apres" = "avant 432p 90 true" ] \
+    || { echo "::error::$serie : les réglages touchés ne sont pas arrivés"; exit 1; }
 done
 
 echo "== Application fermée puis rouverte"

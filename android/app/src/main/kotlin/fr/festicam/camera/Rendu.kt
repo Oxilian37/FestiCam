@@ -133,38 +133,37 @@ class Rendu {
         texture.getTransformMatrix(matriceCamera)
     }
 
-    fun dessinerApercu(source: Source, largeur: Int, hauteur: Int, quartsDeTour: Int) {
+    /** Montre à l'écran, en entier, l'image telle qu'elle est envoyée. */
+    fun dessinerApercu(source: Source, largeur: Int, hauteur: Int, versNaturel: FloatArray) {
         val surface = apercu ?: return
         if (largeur <= 0 || hauteur <= 0) return
         if (!EGL14.eglMakeCurrent(affichage, surface, surface, contexte)) return
-        val portrait = source.naturelEnHauteur xor (quartsDeTour % 2 != 0)
-        val rapport = if (portrait) 1f / source.rapport else source.rapport
         val l: Int
         val h: Int
-        if (largeur / rapport <= hauteur) {
+        if (largeur / source.rapport <= hauteur) {
             l = largeur
-            h = (largeur / rapport).toInt()
+            h = (largeur / source.rapport).toInt()
         } else {
             h = hauteur
-            l = (hauteur * rapport).toInt()
+            l = (hauteur * source.rapport).toInt()
         }
         GLES20.glClearColor(0.086f, 0.094f, 0.114f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        dessiner((largeur - l) / 2, (hauteur - h) / 2, l, h, Orientation.sortieVersNaturel(quartsDeTour))
+        dessiner((largeur - l) / 2, (hauteur - h) / 2, l, h, versNaturel)
         EGL14.eglSwapBuffers(affichage, surface)
     }
 
     /** Renvoie faux si l'encodeur n'accepte plus d'image. */
-    fun dessinerEncodeur(source: Source, largeur: Int, hauteur: Int, horodatageNs: Long): Boolean {
+    fun dessinerEncodeur(largeur: Int, hauteur: Int, versNaturel: FloatArray, horodatageNs: Long): Boolean {
         val surface = encodeur ?: return false
         if (!EGL14.eglMakeCurrent(affichage, surface, surface, contexte)) return false
-        dessiner(0, 0, largeur, hauteur, Orientation.envoiVersNaturel(source))
+        dessiner(0, 0, largeur, hauteur, versNaturel)
         EGLExt.eglPresentationTimeANDROID(affichage, surface, horodatageNs)
         return EGL14.eglSwapBuffers(affichage, surface)
     }
 
     /** Voie de secours sans encodeur vidéo : relit l'image et la compresse en JPEG. */
-    fun dessinerJpeg(source: Source, largeur: Int, hauteur: Int): ByteArray {
+    fun dessinerJpeg(largeur: Int, hauteur: Int, versNaturel: FloatArray): ByteArray {
         activer(vide)
         val cible = tampon?.takeIf { it.largeur == largeur && it.hauteur == hauteur }
             ?: TamponImage(largeur, hauteur).also {
@@ -173,7 +172,7 @@ class Rendu {
             }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cible.cadre)
         // glReadPixels lit de bas en haut, un Bitmap de haut en bas.
-        dessiner(0, 0, largeur, hauteur, Orientation.retourner(Orientation.envoiVersNaturel(source)))
+        dessiner(0, 0, largeur, hauteur, Orientation.retourner(versNaturel))
         cible.pixels.rewind()
         GLES20.glReadPixels(
             0, 0, largeur, hauteur, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, cible.pixels,

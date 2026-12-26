@@ -192,8 +192,8 @@ impl Session {
                 Recu::Format { codec, configuration } => {
                     atelier.deposer(Tache::Format(codec, configuration));
                 }
-                Recu::Image { horodatage_us, cle, quarts_de_tour, donnees } => {
-                    let image = Tache::Image { horodatage_us, cle, quarts_de_tour, donnees };
+                Recu::Image { horodatage_us, cle, donnees } => {
+                    let image = Tache::Image { horodatage_us, cle, donnees };
                     if atelier.deposer(image) {
                         let _ = self.envoyer(&Envoi::ImageCle);
                     }
@@ -216,7 +216,7 @@ impl Session {
 
 enum Tache {
     Format(Codec, Vec<u8>),
-    Image { horodatage_us: u64, cle: bool, quarts_de_tour: u8, donnees: Vec<u8> },
+    Image { horodatage_us: u64, cle: bool, donnees: Vec<u8> },
 }
 
 /// File entre la lecture et le décodage, pour que l'un ne freine pas l'autre.
@@ -297,10 +297,10 @@ impl Atelier {
                         }
                     };
                 }
-                Tache::Image { horodatage_us, quarts_de_tour, donnees, .. } => {
+                Tache::Image { horodatage_us, donnees, .. } => {
                     let Some(decodeur) = decodeur.as_mut() else { continue };
                     // Une image déjà dépassée doit être décodée pour les suivantes, pas montrée.
-                    match decodeur.decoder(&donnees, quarts_de_tour, !en_retard) {
+                    match decodeur.decoder(&donnees, !en_retard) {
                         Ok(Some(pixels)) => {
                             let retard = ecart_us.map(|ecart| {
                                 let capture = horodatage_us as i64 - ecart;

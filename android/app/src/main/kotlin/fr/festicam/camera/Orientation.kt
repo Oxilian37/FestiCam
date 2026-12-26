@@ -21,9 +21,6 @@ class Source(
  * Android fournit l'image droite pour la position naturelle du téléphone, en miroir pour la caméra
  * avant. Les matrices ci-dessous vont des coordonnées de la sortie (0 à 1, origine en bas à gauche)
  * à celles de cette image « naturelle ».
- *
- * L'image envoyée reste toujours en largeur, car d'anciens encodeurs refusent les tailles en
- * hauteur. L'ordinateur la redresse avec le nombre de quarts de tour joint à chaque image.
  */
 object Orientation {
     private fun matrice(a: Float, b: Float, c: Float, d: Float, tx: Float, ty: Float) = floatArrayOf(
@@ -33,43 +30,50 @@ object Orientation {
         tx, ty, 0f, 1f,
     )
 
-    /** La sortie montre l'image naturelle tournée de [quarts] quarts de tour horaires. */
-    fun sortieVersNaturel(quarts: Int): FloatArray = when (Math.floorMod(quarts, 4)) {
+    private val MIROIR = matrice(-1f, 0f, 0f, 1f, 1f, 0f)
+    private val RETOURNEMENT = matrice(1f, 0f, 0f, -1f, 0f, 1f)
+
+    private fun composer(vararg matrices: FloatArray) = matrices.reduce { p, q ->
+        FloatArray(16) { i -> (0..3).map { k -> p[k * 4 + i % 4] * q[i / 4 * 4 + k] }.sum() }
+    }
+
+    /** La sortie montre l'image tournée de [quarts] quarts de tour horaires. */
+    private fun tourner(quarts: Int): FloatArray = when (Math.floorMod(quarts, 4)) {
         0 -> matrice(1f, 0f, 0f, 1f, 0f, 0f)
         1 -> matrice(0f, -1f, 1f, 0f, 1f, 0f)
         2 -> matrice(-1f, 0f, 0f, -1f, 1f, 1f)
         else -> matrice(0f, 1f, -1f, 0f, 0f, 1f)
     }
 
-    /** Image envoyée : en largeur, et sans effet miroir pour que les textes restent lisibles. */
-    fun envoiVersNaturel(source: Source): FloatArray {
-        val m = sortieVersNaturel(if (source.naturelEnHauteur) 3 else 0)
-        if (source.avant) {
-            m[0] = -m[0]
-            m[4] = -m[4]
-            m[12] = 1f - m[12]
+    /**
+     * Image envoyée, toujours en largeur et droite quand le téléphone est couché.
+     *
+     * Tournée d'un quart de tour, l'image est plus haute que large : on en garde le milieu, sur
+     * toute la largeur, plutôt que d'ajouter des bandes. Le miroir s'applique en dernier : il
+     * inverse toujours la gauche et la droite de ce qu'on voit.
+     *
+     * @param quartsAffichage quarts de tour horaires qui redressent l'image sur l'écran du téléphone
+     */
+    fun sortieVersNaturel(
+        source: Source,
+        quartsAffichage: Int,
+        rotation: Int,
+        miroir: Boolean,
+    ): FloatArray {
+        // Une tablette peut garder l'écran en hauteur malgré la consigne de l'application.
+        val enHauteur = source.naturelEnHauteur xor (quartsAffichage % 2 != 0)
+        val droite = tourner(if (enHauteur) quartsAffichage - 1 else quartsAffichage)
+        val etapes = mutableListOf(droite)
+        if (source.avant) etapes += MIROIR
+        etapes += tourner(rotation / 90)
+        if (rotation % 180 != 0) {
+            val part = 1f / (source.rapport * source.rapport)
+            etapes += matrice(1f, 0f, 0f, part, 0f, (1f - part) / 2f)
         }
-        return m
+        if (miroir) etapes += MIROIR
+        return composer(*etapes.toTypedArray())
     }
 
     /** Inverse haut et bas de la sortie. */
-    fun retourner(m: FloatArray): FloatArray {
-        val r = m.copyOf()
-        r[4] = -m[4]
-        r[5] = -m[5]
-        r[12] = m[12] + m[4]
-        r[13] = m[13] + m[5]
-        return r
-    }
-
-    /**
-     * Quarts de tour horaires qui redressent l'image envoyée.
-     *
-     * @param inclinaison rotation horaire du téléphone depuis sa position naturelle, en degrés
-     */
-    fun quartsPourRedresser(source: Source, inclinaison: Int): Int {
-        val base = if (source.naturelEnHauteur) 1 else 0
-        val quarts = Math.floorMod(inclinaison, 360) / 90
-        return Math.floorMod(base + if (source.avant) -quarts else quarts, 4)
-    }
+    fun retourner(m: FloatArray): FloatArray = composer(m, RETOURNEMENT)
 }

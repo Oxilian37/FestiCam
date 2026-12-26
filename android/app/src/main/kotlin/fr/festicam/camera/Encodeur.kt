@@ -107,12 +107,17 @@ class Encodeur private constructor(
         private const val IMAGES_PAR_SECONDE = 30
 
         /** Encodeurs H.264 du téléphone, les matériels d'abord. */
-        fun disponibles(): List<String> {
-            val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+        fun disponibles(): List<String> = infos().map { it.name }.distinct()
+
+        /** Vrai si le meilleur encodeur du téléphone accepte cette taille. */
+        fun accepte(largeur: Int, hauteur: Int): Boolean =
+            infos().firstOrNull()?.getCapabilitiesForType(TYPE)?.videoCapabilities
+                ?.isSizeSupported(largeur, hauteur) ?: false
+
+        private fun infos(): List<MediaCodecInfo> =
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
                 info.isEncoder && info.supportedTypes.any { it.equals(TYPE, ignoreCase = true) }
-            }
-            return infos.sortedBy { if (logiciel(it)) 1 else 0 }.map { it.name }.distinct()
-        }
+            }.sortedBy { if (logiciel(it)) 1 else 0 }
 
         private fun logiciel(info: MediaCodecInfo): Boolean =
             if (Build.VERSION.SDK_INT >= 29) {

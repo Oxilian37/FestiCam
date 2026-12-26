@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Display
-import android.view.OrientationEventListener
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -32,7 +31,6 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     private lateinit var texteEtat: TextView
     private lateinit var temoin: View
     private lateinit var action: Button
-    private lateinit var suiviInclinaison: OrientationEventListener
     private val serveur = Serveur(this)
 
     @Volatile
@@ -42,14 +40,24 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     private var connexion: Serveur.Connexion? = null
 
     @Volatile
-    private var objectif = Objectif.ARRIERE
+    private var reglages = Reglages()
 
-    @Volatile
-    private var qualite = Qualite.HD
-    private lateinit var objectifs: List<Objectif>
+    /** Objectifs présents, et qualités possibles de chacun. */
+    private lateinit var possibles: Map<Objectif, List<Qualite>>
     private lateinit var boutonObjectif: Button
     private lateinit var boutonQualite: Button
+    private lateinit var boutonRotation: Button
+    private lateinit var boutonMiroir: Button
     private var visible = false
+
+    /** Le téléphone retourné d'un demi-tour ne change pas sa configuration, seulement l'écran. */
+    private val suiviEcran = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(ecran: Int) = Unit
+        override fun onDisplayRemoved(ecran: Int) = Unit
+        override fun onDisplayChanged(ecran: Int) {
+            moteur.orienter(rotationEcran())
+        }
+    }
 
     override fun onCreate(sauvegarde: Bundle?) {
         super.onCreate(sauvegarde)
@@ -64,39 +72,37 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
             connexion?.envoyer(messageEtat())
             runOnUiThread(::afficher)
         }
-        objectifs = moteur.objectifsPresents()
+        possibles = moteur.objectifsPresents().associateWith(moteur::qualitesPossibles)
         val memoire = getPreferences(MODE_PRIVATE)
-        objectif = Objectif.entries.find { it.code == memoire.getString(OBJECTIF, null) } ?: objectif
-        qualite = Qualite.entries.find { it.code == memoire.getString(QUALITE, null) } ?: qualite
-        if (objectif !in objectifs) objectifs.firstOrNull()?.let { objectif = it }
+        reglages = tenable(
+            pourObjectif(
+                Objectif.entries.find { it.code == memoire.getString(OBJECTIF, null) } ?: Objectif.ARRIERE,
+                Qualite.entries.find { it.code == memoire.getString(QUALITE, null) } ?: Qualite.P720,
+            ),
+        )
         boutonObjectif = findViewById(R.id.objectif)
         boutonQualite = findViewById(R.id.qualite)
+        boutonRotation = findViewById(R.id.rotation)
+        boutonMiroir = findViewById(R.id.miroir)
         boutonObjectif.setOnClickListener {
-            regler(objectifs.firstOrNull { it != objectif } ?: objectif, qualite)
+            possibles.keys.firstOrNull { it != reglages.objectif }
+                ?.let { regler(pourObjectif(it, reglages.qualite)) }
         }
         boutonQualite.setOnClickListener { choisirQualite() }
-        findViewById<SurfaceView>(R.id.apercu).holder.addCallback(this)
-        suiviInclinaison = object : OrientationEventListener(this) {
-            private var actuelle = 0
-            override fun onOrientationChanged(degres: Int) {
-                // Téléphone à plat : on garde la dernière position connue.
-                if (degres == ORIENTATION_UNKNOWN) return
-                val ecart = Math.floorMod(degres - actuelle + 180, 360) - 180
-                // Marge de 60° au lieu de 45° pour ne pas hésiter entre deux positions.
-                if (kotlin.math.abs(ecart) < 60) return
-                actuelle = (degres + 45) / 90 % 4 * 90
-                moteur.incliner(actuelle)
-            }
+        boutonRotation.setOnClickListener {
+            regler(reglages.copy(rotation = (reglages.rotation + 90) % 360))
         }
+        boutonMiroir.setOnClickListener { regler(reglages.copy(miroir = !reglages.miroir)) }
+        findViewById<SurfaceView>(R.id.apercu).holder.addCallback(this)
     }
 
     override fun onStart() {
         super.onStart()
         visible = true
-        suiviInclinaison.enable()
-        moteur.orienter(rotation())
+        ecrans().registerDisplayListener(suiviEcran, null)
+        moteur.orienter(rotationEcran())
         if (cameraAutorisee()) {
-            moteur.ouvrir(objectif, qualite)
+            moteur.ouvrir(reglages)
         } else {
             requestPermissionsSiPossible()
         }
@@ -112,7 +118,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     override fun onStop() {
         visible = false
-        suiviInclinaison.disable()
+        ecrans().unregisterDisplayListener(suiviEcran)
         serveur.fermer()
         moteur.diffuser(null)
         moteur.fermer()
@@ -126,12 +132,12 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     override fun onConfigurationChanged(configuration: Configuration) {
         super.onConfigurationChanged(configuration)
-        moteur.orienter(rotation())
+        moteur.orienter(rotationEcran())
     }
 
-    private fun rotation(): Int =
-        (getSystemService(DISPLAY_SERVICE) as DisplayManager)
-            .getDisplay(Display.DEFAULT_DISPLAY).rotation
+    private fun ecrans() = getSystemService(DISPLAY_SERVICE) as DisplayManager
+
+    private fun rotationEcran(): Int = ecrans().getDisplay(Display.DEFAULT_DISPLAY).rotation
 
     private fun respecterLesBarres(panneau: View) {
         val marge = panneau.paddingLeft
@@ -149,24 +155,49 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     // --- Réglages ---
 
     /** Seul chemin pour changer un réglage, depuis l'écran comme depuis l'ordinateur. */
-    private fun regler(nouvelObjectif: Objectif, nouvelleQualite: Qualite) {
-        if (nouvelObjectif in objectifs) objectif = nouvelObjectif
-        qualite = nouvelleQualite
+    private fun regler(nouveaux: Reglages) {
+        reglages = tenable(nouveaux)
         getPreferences(MODE_PRIVATE).edit()
-            .putString(OBJECTIF, objectif.code).putString(QUALITE, qualite.code).apply()
-        if (visible && cameraAutorisee()) moteur.ouvrir(objectif, qualite)
+            .putString(OBJECTIF, reglages.objectif.code)
+            .putString(QUALITE, reglages.qualite.code)
+            .putInt(ROTATION + reglages.objectif.code, reglages.rotation)
+            .putBoolean(MIROIR + reglages.objectif.code, reglages.miroir)
+            .apply()
+        if (visible && cameraAutorisee()) moteur.ouvrir(reglages)
         connexion?.envoyer(messageEtat())
         afficher()
     }
 
+    /**
+     * Rotation et miroir sont gardés pour chaque caméra : sur un téléphone fixé debout, l'avant et
+     * l'arrière demandent des rotations opposées.
+     */
+    private fun pourObjectif(objectif: Objectif, qualite: Qualite): Reglages {
+        val memoire = getPreferences(MODE_PRIVATE)
+        return Reglages(
+            objectif,
+            qualite,
+            memoire.getInt(ROTATION + objectif.code, 0),
+            memoire.getBoolean(MIROIR + objectif.code, false),
+        )
+    }
+
+    /** Remplace ce que ce téléphone ne sait pas faire. */
+    private fun tenable(voulus: Reglages): Reglages {
+        val premier = possibles.keys.firstOrNull() ?: return voulus
+        val present = if (voulus.objectif in possibles) voulus else pourObjectif(premier, voulus.qualite)
+        val permise = present.qualite in possibles.getValue(present.objectif)
+        return if (permise) present else present.copy(qualite = Qualite.P720)
+    }
+
     private fun choisirQualite() {
         val menu = PopupMenu(this, boutonQualite)
-        Qualite.entries.forEachIndexed { rang, choix ->
-            menu.menu.add(1, rang, rang, choix.nom).isChecked = choix == qualite
+        possibles[reglages.objectif].orEmpty().forEach { choix ->
+            menu.menu.add(1, choix.ordinal, choix.ordinal, choix.code).isChecked = choix == reglages.qualite
         }
         menu.menu.setGroupCheckable(1, true, true)
         menu.setOnMenuItemClickListener {
-            regler(objectif, Qualite.entries[it.itemId])
+            regler(reglages.copy(qualite = Qualite.entries[it.itemId]))
             true
         }
         menu.show()
@@ -184,7 +215,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, resultats: IntArray) {
-        if (code == DEMANDE_CAMERA && visible && cameraAutorisee()) moteur.ouvrir(objectif, qualite)
+        if (code == DEMANDE_CAMERA && visible && cameraAutorisee()) moteur.ouvrir(reglages)
         afficher()
     }
 
@@ -226,9 +257,11 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         val video = etat.video
         val relie = connexion != null
         var couleur = R.color.discret
-        boutonObjectif.setText(objectif.nom)
-        boutonObjectif.isEnabled = objectifs.size > 1
-        boutonQualite.text = getString(R.string.qualite, getString(qualite.nom))
+        boutonObjectif.setText(reglages.objectif.nom)
+        boutonObjectif.isEnabled = possibles.size > 1
+        boutonQualite.text = getString(R.string.qualite, reglages.qualite.code)
+        boutonRotation.text = getString(R.string.rotation, reglages.rotation)
+        boutonMiroir.setText(if (reglages.miroir) R.string.miroir_actif else R.string.miroir_inactif)
         action.visibility = View.GONE
         texteEtat.text = when {
             !cameraAutorisee() -> {
@@ -276,7 +309,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, largeur: Int, hauteur: Int) {
-        moteur.orienter(rotation())
+        moteur.orienter(rotationEcran())
         moteur.definirApercu(holder.surface, largeur, hauteur)
     }
 
@@ -286,14 +319,14 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     private fun messageEtat(): ByteArray {
         val etat = etat
+        val reglages = reglages
         val json = JSONObject()
-            .put("objectif", objectif.code)
-            .put("objectifs", JSONArray(objectifs.map { it.code }))
-            .put("qualite", qualite.code)
-            .put(
-                "qualites",
-                JSONArray(Qualite.entries.map { JSONObject().put("id", it.code).put("hauteur", it.hauteur) }),
-            )
+            .put(OBJECTIF, reglages.objectif.code)
+            .put("objectifs", JSONArray(possibles.keys.map { it.code }))
+            .put(QUALITE, reglages.qualite.code)
+            .put("qualites", JSONArray(possibles[reglages.objectif].orEmpty().map { it.code }))
+            .put(ROTATION, reglages.rotation)
+            .put(MIROIR, reglages.miroir)
             .put("camera", if (etat.erreur != null) "erreur" else if (etat.ouverte) "ouverte" else "fermee")
             .put("erreur", etat.erreur?.code ?: JSONObject.NULL)
             .put(
@@ -333,9 +366,15 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     }
 
     override fun reglage(json: JSONObject) = runOnUiThread {
+        val objectif = Objectif.entries.find { it.code == json.optString(OBJECTIF) } ?: reglages.objectif
+        val qualite = Qualite.entries.find { it.code == json.optString(QUALITE) } ?: reglages.qualite
+        val base = pourObjectif(objectif, qualite)
+        val rotation = json.optInt(ROTATION, base.rotation)
         regler(
-            Objectif.entries.find { it.code == json.optString(OBJECTIF) } ?: objectif,
-            Qualite.entries.find { it.code == json.optString(QUALITE) } ?: qualite,
+            base.copy(
+                rotation = if (rotation in listOf(0, 90, 180, 270)) rotation else base.rotation,
+                miroir = json.optBoolean(MIROIR, base.miroir),
+            ),
         )
     }
 
@@ -344,12 +383,8 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
             override fun format(codec: Int, largeur: Int, hauteur: Int, configuration: ByteArray) =
                 connexion.nouveauFormat(Protocole.format(codec, largeur, hauteur, configuration))
 
-            override fun image(
-                horodatageUs: Long,
-                cle: Boolean,
-                quartsDeTour: Int,
-                donnees: ByteBuffer,
-            ) = connexion.envoyerImage(Protocole.image(horodatageUs, cle, quartsDeTour, donnees), cle)
+            override fun image(horodatageUs: Long, cle: Boolean, donnees: ByteBuffer) =
+                connexion.envoyerImage(Protocole.image(horodatageUs, cle, donnees), cle)
         })
     }
 
@@ -365,5 +400,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         const val DEMANDE_CAMERA = 1
         const val OBJECTIF = "objectif"
         const val QUALITE = "qualite"
+        const val ROTATION = "rotation"
+        const val MIROIR = "miroir"
     }
 }

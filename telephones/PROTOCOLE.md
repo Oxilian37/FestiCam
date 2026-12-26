@@ -1,4 +1,4 @@
-# Protocole FestiCam Caméra, version 1
+# Protocole FestiCam Caméra, version 2
 
 Conçu pour FestiCam. Le téléphone écoute, l'ordinateur se connecte à travers `adb`.
 
@@ -37,7 +37,7 @@ Un genre inconnu est ignoré. Un champ JSON inconnu est ignoré.
 | 1 | `PRESENTATION` | JSON : `nom`, `fabricant`, `modele`, `android` (niveau d'API), `application` (version), `identifiant` (`ANDROID_ID`) |
 | 2 | `ETAT` | JSON, voir plus bas. Envoyé à la connexion puis à chaque changement |
 | 3 | `FORMAT` | `u8` codec (1 = H.264 Annexe B, 2 = JPEG), `u16` largeur, `u16` hauteur, puis SPS et PPS en H.264 |
-| 4 | `IMAGE` | `u64` horodatage en µs (horloge du téléphone), `u8` drapeaux (bit 0 : image clé), `u8` quarts de tour horaires à appliquer, puis les données |
+| 4 | `IMAGE` | `u64` horodatage en µs (horloge du téléphone), `u8` drapeaux (bit 0 : image clé), puis les données |
 | 5 | `PONG` | les 8 octets du `PING`, puis `u64` horloge du téléphone en µs |
 | 6 | `REFUS` | JSON : `raison` (`occupe`) ; la connexion est ensuite fermée |
 
@@ -48,7 +48,7 @@ Un genre inconnu est ignoré. Un champ JSON inconnu est ignoré.
 | Genre | Nom | Contenu |
 |---|---|---|
 | 16 | `PRESENTATION` | JSON : `programme`, `version` |
-| 17 | `REGLER` | JSON partiel : `objectif` et/ou `qualite` |
+| 17 | `REGLER` | JSON partiel : `objectif`, `qualite`, `rotation`, `miroir` |
 | 18 | `DEMARRER` | vide : envoyer la vidéo |
 | 19 | `ARRETER` | vide : ne plus envoyer la vidéo |
 | 20 | `IMAGE_CLE` | vide : demander une image clé |
@@ -60,8 +60,10 @@ Un genre inconnu est ignoré. Un champ JSON inconnu est ignoré.
 {
   "objectif": "arriere",
   "objectifs": ["arriere", "avant"],
-  "qualite": "hd",
-  "qualites": [{"id": "hd", "hauteur": 720}],
+  "qualite": "720p",
+  "qualites": ["1080p", "720p", "576p", "432p"],
+  "rotation": 0,
+  "miroir": false,
   "camera": "ouverte",
   "erreur": null,
   "video": {"largeur": 1280, "hauteur": 720, "codec": "h264", "reduite": false}
@@ -70,5 +72,15 @@ Un genre inconnu est ignoré. Un champ JSON inconnu est ignoré.
 
 - Le téléphone fait foi. Un réglage changé sur le téléphone ou par `REGLER` produit un `ETAT` :
   les deux côtés affichent donc toujours la même chose.
+- `qualites` : celles que permet l'objectif en cours. `1080p` demande une caméra et un encodeur qui
+  l'acceptent.
+- `rotation` : 0, 90, 180 ou 270 degrés horaires. `miroir` inverse la gauche et la droite. Le
+  téléphone garde ces deux réglages pour chaque objectif.
 - `camera` : `ouverte`, `fermee` ou `erreur`. `erreur` : `permission`, `occupee`, `absente` ou `panne`.
 - `video` vaut `null` hors diffusion. `reduite` indique que le téléphone n'a pas tenu la qualité demandée.
+
+## Image
+
+L'image envoyée est toujours plus large que haute, droite quand le téléphone est couché. Le téléphone
+applique lui-même la rotation et le miroir : l'ordinateur n'a rien à redresser. Tournée de 90° ou
+270°, l'image serait plus haute que large ; le téléphone en garde alors le milieu, sans bandes.

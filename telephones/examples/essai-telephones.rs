@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use festicam_telephones::{
-    Flux, Image, Objectif, Options, Qualite, Reglage, Situation, Telephone, Telephones,
+    Flux, Image, Objectif, Options, Qualite, Reglage, Rotation, Situation, Telephone, Telephones,
 };
 
 fn main() -> ExitCode {
@@ -65,7 +65,9 @@ fn conseil(telephone: &Telephone) -> &'static str {
         Situation::HorsLigne => "Le téléphone ne répond pas. Débranchez-le puis rebranchez-le.",
         Situation::ApplicationFermee => "Ouvrez FestiCam Caméra sur le téléphone.",
         Situation::Occupe => "Un autre programme utilise déjà ce téléphone.",
-        Situation::Incompatible => "Installez la dernière version de FestiCam Caméra.",
+        Situation::Incompatible => {
+            "Le téléphone et l'ordinateur n'ont pas la même version : installez la dernière des deux côtés."
+        }
         Situation::Relie => match telephone.etat.as_ref().and_then(|e| e.erreur.as_deref()) {
             Some("permission") => "Autorisez l'appareil photo sur le téléphone.",
             Some("occupee") => "Une autre application du téléphone utilise l'appareil photo.",
@@ -158,22 +160,30 @@ impl Fenetre {
 fn regler(ui: &mut egui::Ui, telephones: &Telephones, telephone: &Telephone) {
     let Some(etat) = &telephone.etat else { return };
     let (mut objectif, mut qualite) = (etat.objectif, etat.qualite);
-    ui.horizontal(|ui| {
+    let (mut rotation, mut miroir) = (etat.rotation, etat.miroir);
+    ui.horizontal_wrapped(|ui| {
         for (valeur, nom) in [(Objectif::Arriere, "Arrière"), (Objectif::Avant, "Avant")] {
             if etat.objectifs.contains(&valeur) {
                 ui.selectable_value(&mut objectif, valeur, nom);
             }
         }
         ui.separator();
-        for (valeur, nom) in
-            [(Qualite::Hd, "HD"), (Qualite::Moyenne, "Moyenne"), (Qualite::Basse, "Basse")]
-        {
-            ui.selectable_value(&mut qualite, valeur, nom);
+        for valeur in &etat.qualites {
+            ui.selectable_value(&mut qualite, *valeur, valeur.to_string());
         }
+        ui.separator();
+        ui.label("Rotation");
+        for valeur in Rotation::TOUTES {
+            ui.selectable_value(&mut rotation, valeur, format!("{}°", valeur.degres()));
+        }
+        ui.separator();
+        ui.checkbox(&mut miroir, "Miroir");
     });
     let reglage = Reglage {
         objectif: (objectif != etat.objectif).then_some(objectif),
         qualite: (qualite != etat.qualite).then_some(qualite),
+        rotation: (rotation != etat.rotation).then_some(rotation),
+        miroir: (miroir != etat.miroir).then_some(miroir),
     };
     if reglage != Reglage::default() {
         let _ = telephones.regler(&telephone.id, reglage);
@@ -252,28 +262,65 @@ fn attendre(condition: impl Fn() -> bool) -> bool {
     true
 }
 
-/// Change chaque réglage et vérifie que le téléphone l'annonce et continue de filmer.
-fn parcourir(telephones: &Telephones, flux: &Flux) -> Vec<(String, bool)> {
+/// Change chaque réglage, vérifie que le téléphone l'annonce et continue de filmer en largeur, et
+/// garde une image de chaque étape à côté de `capture`.
+fn parcourir(telephones: &Telephones, flux: &Flux, capture: &Path) -> Vec<(String, bool)> {
     let etat = || telephones.liste().into_iter().find(|t| t.id == flux.id()).and_then(|t| t.etat);
+    let depart = Reglage {
+        objectif: Some(Objectif::Arriere),
+        qualite: Some(Qualite::P720),
+        rotation: Some(Rotation::R0),
+        miroir: Some(false),
+    };
+    let objectif = |o| Reglage { objectif: Some(o), ..Default::default() };
+    let qualite = |q| Reglage { qualite: Some(q), ..Default::default() };
+    let rotation = |r| Reglage { rotation: Some(r), ..Default::default() };
+    let miroir = |m| Reglage { miroir: Some(m), ..Default::default() };
+    let mut etapes = vec![
+        ("depart", depart),
+        ("432p", qualite(Qualite::P432)),
+        ("rotation-90", rotation(Rotation::R90)),
+        ("rotation-180", rotation(Rotation::R180)),
+        ("rotation-270", rotation(Rotation::R270)),
+        ("rotation-0", rotation(Rotation::R0)),
+        ("miroir", miroir(true)),
+        ("sans-miroir", miroir(false)),
+        ("avant", Reglage { objectif: Some(Objectif::Avant), ..depart }),
+        ("avant-miroir", miroir(true)),
+        ("avant-sans-miroir", miroir(false)),
+        ("arriere", objectif(Objectif::Arriere)),
+    ];
+    if etat().is_some_and(|e| e.qualites.contains(&Qualite::P1080)) {
+        etapes.push(("1080p", qualite(Qualite::P1080)));
+    }
+    etapes.push(("fin", depart));
+
     let mut resultats = Vec::new();
-    for (nom, objectif, qualite) in [
-        ("qualité basse", None, Some(Qualite::Basse)),
-        ("caméra avant", Some(Objectif::Avant), None),
-        ("caméra arrière et HD", Some(Objectif::Arriere), Some(Qualite::Hd)),
-    ] {
-        let avant = flux.image().map_or(0, |i| i.numero);
-        let demande = telephones.regler(flux.id(), Reglage { objectif, qualite }).is_ok();
+    for (nom, reglage) in etapes {
+        let demande = telephones.regler(flux.id(), reglage).is_ok();
         let annonce = attendre(|| {
             etat().is_some_and(|e| {
-                objectif.is_none_or(|o| o == e.objectif)
-                    && qualite.is_none_or(|q| q == e.qualite)
-                    && e.video.is_some_and(|v| qualite != Some(Qualite::Basse) || v.hauteur <= 432)
+                reglage.objectif.is_none_or(|o| o == e.objectif)
+                    && reglage.qualite.is_none_or(|q| q == e.qualite)
+                    && reglage.rotation.is_none_or(|r| r == e.rotation)
+                    && reglage.miroir.is_none_or(|m| m == e.miroir)
+                    && e.video.is_some_and(|v| v.hauteur <= e.qualite.hauteur())
             })
         });
         // Quelques images de plus : les premières peuvent dater d'avant le changement.
+        let avant = flux.image().map_or(0, |i| i.numero);
         let filme = attendre(|| flux.image().is_some_and(|i| i.numero > avant + 5));
-        log::info!("{nom} : demande {demande}, annonce {annonce}, images {filme}");
-        resultats.push((nom.to_owned(), demande && annonce && filme));
+        let image = flux.image();
+        let en_largeur = image.as_ref().is_some_and(|i| i.pixels.largeur > i.pixels.hauteur);
+        if let Some(image) = image
+            && let Err(erreur) = enregistrer(&capture.with_extension(format!("{nom}.png")), &image)
+        {
+            log::error!("{nom} : {erreur}");
+        }
+        log::info!(
+            "{nom} : demande {demande}, annonce {annonce}, images {filme}, en largeur {en_largeur}"
+        );
+        resultats.push((nom.to_owned(), demande && annonce && filme && en_largeur));
     }
     resultats
 }
@@ -319,8 +366,10 @@ fn essayer(fichier: &Path, duree: Duration, attendus: usize, suites: Suites) -> 
 
     let mut suivis: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     if suites.parcours {
-        for (id, mesure) in &mesures {
-            suivis.entry(id.clone()).or_default().extend(parcourir(&telephones, &mesure.flux));
+        for (rang, (id, mesure)) in mesures.iter().enumerate() {
+            let capture = fichier.with_extension(format!("{}.png", rang + 1));
+            let resultats = parcourir(&telephones, &mesure.flux, &capture);
+            suivis.entry(id.clone()).or_default().extend(resultats);
         }
     }
     if suites.reprise {

@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use festicam_telephones::{
-    Evenement, Flux, Objectif, Options, Qualite, Reglage, Situation, Telephone, Telephones,
+    Evenement, Flux, Objectif, Options, Qualite, Reglage, Rotation, Situation, Telephone,
+    Telephones,
 };
 use openh264::encoder::Encoder;
 use openh264::formats::YUVBuffer;
@@ -24,7 +25,6 @@ struct FauxTelephone {
     etat: &'static str,
     ouverte: bool,
     luminosite: u8,
-    quarts: u8,
 }
 
 #[derive(Default)]
@@ -65,13 +65,11 @@ impl FauxAdb {
             etat: "device",
             ouverte: true,
             luminosite,
-            quarts: 0,
         };
         monde.telephones.insert(serie.into(), telephone);
-        monde
-            .reglages
-            .entry(serie.into())
-            .or_insert(json!({ "objectif": "arriere", "qualite": "hd" }));
+        monde.reglages.entry(serie.into()).or_insert(
+            json!({ "objectif": "arriere", "qualite": "720p", "rotation": 0, "miroir": false }),
+        );
         Self::diffuser_liste(&mut monde);
     }
 
@@ -161,7 +159,7 @@ impl FauxAdb {
 
     fn telephoner(&self, serie: &str, telephone: FauxTelephone, mut client: TcpStream) {
         let occupe = self.monde.lock().unwrap().liaisons.contains_key(serie);
-        client.write_all(b"FESTICAM\0\x01").unwrap();
+        client.write_all(b"FESTICAM\0\x02").unwrap();
         if occupe {
             message(&mut client, 6, br#"{"raison":"occupe"}"#);
             return;
@@ -179,7 +177,7 @@ impl FauxAdb {
         if client.read_exact(&mut ouverture).is_err() {
             return;
         }
-        assert_eq!(&ouverture, b"FESTICAM\0\x01");
+        assert_eq!(&ouverture, b"FESTICAM\0\x02");
         let filme = Arc::new(Mutex::new(false));
         while let Some((genre, contenu)) = lire_message(&mut client) {
             match genre {
@@ -229,7 +227,7 @@ fn filmer(filme: &Mutex<bool>, telephone: &FauxTelephone, mut sortie: TcpStream)
     while *filme.lock().unwrap() {
         let donnees = encodeur.encode(&image).unwrap().to_vec();
         let mut contenu = 5_000_000u64.to_be_bytes().to_vec();
-        contenu.extend([u8::from(premiere), telephone.quarts]);
+        contenu.push(u8::from(premiere));
         contenu.extend(donnees);
         premiere = false;
         message(&mut sortie, 4, &contenu);
@@ -308,7 +306,6 @@ fn deux_telephones_filment_en_meme_temps() {
     let faux = FauxAdb::nouveau();
     faux.brancher("SOMBRE", 60);
     faux.brancher("CLAIR", 200);
-    faux.modifier("CLAIR", |t| t.quarts = 1);
     let (telephones, _evenements) = demarrer(&faux);
     let sombre = attendre_telephone(&telephones, "android:SOMBRE", relie);
     assert_eq!(sombre.nom, "Téléphone SOMBRE");
@@ -318,12 +315,10 @@ fn deux_telephones_filment_en_meme_temps() {
     assert!((40..70).contains(&gris(&sombre)), "{}", gris(&sombre));
     assert!((200..230).contains(&gris(&clair)), "{}", gris(&clair));
 
-    let droite = sombre.image().unwrap();
-    assert_eq!((droite.pixels.largeur, droite.pixels.hauteur), (320, 192));
-    let tournee = clair.image().unwrap();
-    assert_eq!((tournee.pixels.largeur, tournee.pixels.hauteur), (192, 320));
-    let suivante = clair.attendre(tournee.numero, DELAI).expect("image suivante");
-    assert!(suivante.numero > tournee.numero);
+    let image = clair.image().unwrap();
+    assert_eq!((image.pixels.largeur, image.pixels.hauteur), (320, 192));
+    let suivante = clair.attendre(image.numero, DELAI).expect("image suivante");
+    assert!(suivante.numero > image.numero);
 }
 
 #[test]
@@ -333,14 +328,21 @@ fn les_reglages_restent_les_memes_des_deux_cotes() {
     let (telephones, _evenements) = demarrer(&faux);
     let id = "android:A1B2";
     let depart = attendre_telephone(&telephones, id, relie).etat.unwrap();
-    assert_eq!((depart.objectif, depart.qualite), (Objectif::Arriere, Qualite::Hd));
+    assert_eq!((depart.objectif, depart.qualite), (Objectif::Arriere, Qualite::P720));
 
-    telephones.regler(id, Reglage { objectif: Some(Objectif::Avant), qualite: None }).unwrap();
+    let demande = Reglage {
+        objectif: Some(Objectif::Avant),
+        rotation: Some(Rotation::R90),
+        miroir: Some(true),
+        ..Default::default()
+    };
+    telephones.regler(id, demande).unwrap();
     let etat = |t: &Telephone| t.etat.clone().unwrap_or_default();
     attendre_telephone(&telephones, id, |t| etat(t).objectif == Objectif::Avant);
-    faux.regler_sur_le_telephone("A1B2", "qualite", "basse");
-    let fin = attendre_telephone(&telephones, id, |t| etat(t).qualite == Qualite::Basse);
-    assert_eq!(etat(&fin).objectif, Objectif::Avant);
+    faux.regler_sur_le_telephone("A1B2", "qualite", "432p");
+    let fin = attendre_telephone(&telephones, id, |t| etat(t).qualite == Qualite::P432);
+    let fin = etat(&fin);
+    assert_eq!((fin.objectif, fin.rotation, fin.miroir), (Objectif::Avant, Rotation::R90, true));
 }
 
 #[test]

@@ -38,7 +38,21 @@ Pour une mise à jour, refaire les étapes 1, 2 et 4 par-dessus la version en pl
 2. Brancher le câble USB à l'ordinateur.
 3. Le téléphone demande **Autoriser le débogage USB ?** Cocher **Toujours autoriser sur cet
    ordinateur**, puis toucher **Autoriser**.
-4. L'image arrive sur l'ordinateur. L'écran du téléphone reste allumé pendant ce temps.
+4. Coucher le téléphone : l'image envoyée est toujours en largeur.
+5. L'image arrive sur l'ordinateur. L'écran du téléphone reste allumé pendant ce temps.
+
+## Régler l'image
+
+Les réglages sont les mêmes sur le téléphone et sur l'ordinateur, et se suivent.
+
+- **Caméra** : arrière ou avant.
+- **Qualité** : 720p au départ. Le 1080p n'apparaît que si le téléphone le permet. Si le téléphone
+  ne suit pas, il baisse la qualité tout seul et le dit.
+- **Rotation** : tourne l'image de 0, 90, 180 ou 270°, par exemple si le téléphone est fixé debout.
+  À 90° et 270°, l'image est recadrée pour rester en largeur, donc agrandie.
+- **Miroir** : inverse la gauche et la droite.
+
+Chaque caméra garde sa rotation et son miroir.
 
 ## Si l'ordinateur ne voit pas le téléphone
 
