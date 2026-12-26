@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::dossier::{Fichier, Genre};
 use crate::modele::{
@@ -64,9 +65,20 @@ pub trait Sources {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Evenement {
-    Saute { element: u64, raison: String },
-    FichierIgnore { element: u64, fichier: String, raison: String },
-    Retabli { element: u64 },
+    Saute {
+        element: u64,
+        raison: String,
+    },
+    FichierIgnore {
+        element: u64,
+        fichier: String,
+        raison: String,
+    },
+    Retabli {
+        element: u64,
+    },
+    /// Aucun élément du modèle qui devait prendre la suite n'est disponible.
+    ReleveImpossible,
 }
 
 struct DefilementDossier {
@@ -116,6 +128,14 @@ struct TransitionEnCours {
     temps: f64,
 }
 
+/// Un autre modèle, ouvert d'avance pour prendre la suite sans interruption.
+struct Releve {
+    lecteur: Box<Lecteur>,
+    /// Vrai : dès qu'il est prêt. Faux : à la fin de l'élément en cours.
+    immediate: bool,
+    transition: Transition,
+}
+
 pub struct Composition<'a> {
     pub principale: Option<&'a Vue>,
     /// Vue qui s'en va, genre de transition et avancement de 0 à 1.
@@ -137,7 +157,9 @@ pub struct Lecteur {
     signales: HashMap<u64, String>,
     fichiers_signales: HashSet<(u64, String)>,
     evenements: Vec<Evenement>,
-    compteur: u64,
+    releve: Option<Releve>,
+    /// Numéro du modèle lu, donné par l'appelant.
+    programme: u64,
 }
 
 impl Default for Lecteur {
@@ -155,7 +177,8 @@ impl Default for Lecteur {
             signales: HashMap::new(),
             fichiers_signales: HashSet::new(),
             evenements: Vec::new(),
-            compteur: 0,
+            releve: None,
+            programme: 0,
         }
     }
 }
@@ -187,6 +210,78 @@ impl Lecteur {
         self.signales.clear();
         self.fichiers_signales.clear();
         self.en_marche = true;
+    }
+
+    pub fn programme(&self) -> u64 {
+        self.programme
+    }
+
+    pub fn definir_programme(&mut self, programme: u64) {
+        self.programme = programme;
+    }
+
+    /// Prépare un autre modèle. Il prendra la suite depuis son début une fois prêt, à la fin de
+    /// l'élément en cours ou immédiatement. En attendant, la lecture ne change pas.
+    pub fn preparer_releve(
+        &mut self,
+        programme: u64,
+        elements: Vec<Element>,
+        transition: Transition,
+        immediate: bool,
+    ) {
+        if let Some(releve) = &mut self.releve
+            && releve.lecteur.programme == programme
+            && releve.lecteur.elements == elements
+        {
+            // Même modèle : seul le moment du passage change, rien n'est rechargé.
+            releve.immediate = immediate;
+            releve.transition = transition;
+            return;
+        }
+        let mut lecteur = Lecteur { programme, en_marche: true, ..Default::default() };
+        lecteur.definir_duree_transition(self.duree_transition);
+        lecteur.definir(elements);
+        self.releve = Some(Releve { lecteur: Box::new(lecteur), immediate, transition });
+    }
+
+    pub fn annuler_releve(&mut self) {
+        self.releve = None;
+    }
+
+    /// Fait avancer la préparation de la relève. Renvoie vrai si elle peut passer maintenant.
+    fn releve_prete(&mut self, dt: f64, sources: &mut impl Sources) -> bool {
+        let Some(releve) = &mut self.releve else { return false };
+        let lecteur = &mut releve.lecteur;
+        if !lecteur.elements.is_empty() {
+            lecteur.chercher_prochain(0, None, dt, sources);
+        }
+        self.evenements.append(&mut lecteur.evenements);
+        let Some(mut prochain) = lecteur.prochain.take() else {
+            self.releve = None;
+            self.evenements.push(Evenement::ReleveImpossible);
+            return false;
+        };
+        let prete = lecteur.preparer(&mut prochain, sources) == Etat::Prete;
+        lecteur.prochain = Some(prochain);
+        prete
+    }
+
+    /// Remplace ce lecteur par la relève, qui commence par une transition depuis l'image en place.
+    fn passer_la_main(&mut self, ancien: Option<Passage>, sources: &mut impl Sources) {
+        let Some(releve) = self.releve.take() else { return };
+        let mut lecteur = *releve.lecteur;
+        lecteur.evenements = std::mem::take(&mut self.evenements);
+        lecteur.duree_transition = self.duree_transition;
+        lecteur.enchainer(None, 0.0, sources);
+        if let (Some(sortante), Some(arrivant)) =
+            (ancien.and_then(Passage::en_vue), &lecteur.courant)
+            && releve.transition != Transition::Coupe
+        {
+            let duree = lecteur.duree_transition.min(lecteur.elements[arrivant.element].duree);
+            let genre = releve.transition;
+            lecteur.transition = Some(TransitionEnCours { genre, duree, sortante, temps: 0.0 });
+        }
+        *self = lecteur;
     }
 
     fn vider(&mut self) {
@@ -270,7 +365,8 @@ impl Lecteur {
         }
         let (mut vues, mut listes) = (Vec::new(), Vec::new());
         vues.extend(self.transition.iter().map(|t| t.sortante.id));
-        for passage in self.courant.iter().chain(&self.prochain) {
+        let releve = self.releve.as_ref().and_then(|r| r.lecteur.prochain.as_ref());
+        for passage in self.courant.iter().chain(&self.prochain).chain(releve) {
             passage.citer(&mut vues, &mut listes);
         }
         sources.conserver(&vues, &listes);
@@ -295,7 +391,12 @@ impl Lecteur {
             }
         }
 
+        let releve_prete = self.releve_prete(dt, sources);
         let Some(mut passage) = self.courant.take() else {
+            if releve_prete {
+                self.passer_la_main(None, sources);
+                return;
+            }
             self.delai -= dt;
             if self.delai <= 0.0 {
                 self.chercher_prochain(self.depart, None, dt, sources);
@@ -326,6 +427,18 @@ impl Lecteur {
         self.noter(passage.element, &etat);
 
         let fini = perdu || etat == Etat::Terminee || passage.temps >= duree;
+        // Une transition déjà commencée va à son terme : la couper ferait sauter l'image.
+        let immediate =
+            self.releve.as_ref().is_some_and(|r| r.immediate) && self.transition.is_none();
+        if releve_prete && (fini || immediate) {
+            self.passer_la_main(Some(passage), sources);
+            return;
+        }
+        if self.releve.is_some() && fini && !perdu {
+            // La relève n'est pas encore prête : l'image en place reste, sans entamer la suite.
+            self.courant = Some(passage);
+            return;
+        }
         let reste = passage
             .vue_simple()
             .and_then(|vue| sources.reste(vue))
@@ -477,14 +590,9 @@ impl Lecteur {
         }
     }
 
-    fn cle(&mut self) -> u64 {
-        self.compteur += 1;
-        self.compteur
-    }
-
     fn nouveau_passage(&mut self, index: usize, temps: f64) -> Passage {
         let element = self.elements[index].clone();
-        let cle = self.cle();
+        let cle = nouvelle_cle();
         let simple = |contenu, depart| {
             ContenuPassage::Simple(Vue {
                 id: cle,
@@ -544,7 +652,7 @@ impl Lecteur {
         let nombre = defilement.liste.as_ref().map_or(0, Vec::len);
         for _ in 0..nombre {
             if defilement.courante.is_none() {
-                let cle = self.cle();
+                let cle = nouvelle_cle();
                 let decalage = std::mem::take(&mut defilement.decalage);
                 defilement.courante = Some(defilement.vue(defilement.position, cle, decalage));
             }
@@ -601,7 +709,7 @@ impl Lecteur {
         for _ in 0..nombre {
             if defilement.suivante.is_none() {
                 position = (position + 1) % nombre;
-                let cle = self.cle();
+                let cle = nouvelle_cle();
                 defilement.suivante = Some((position, defilement.vue(position, cle, 0.0)));
             }
             let (_, vue) = defilement.suivante.as_ref().expect("vue créée juste au-dessus");
@@ -628,6 +736,12 @@ impl Lecteur {
             }
         }
     }
+}
+
+/// Unique dans tout le programme : plusieurs lecteurs partagent les mêmes médias.
+fn nouvelle_cle() -> u64 {
+    static SUIVANTE: AtomicU64 = AtomicU64::new(1);
+    SUIVANTE.fetch_add(1, Ordering::Relaxed)
 }
 
 impl DefilementDossier {

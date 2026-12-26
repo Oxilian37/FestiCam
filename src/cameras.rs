@@ -7,7 +7,7 @@
 mod simulees;
 mod webcams;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,7 +61,8 @@ struct Ouverte {
     dernier_besoin: Instant,
 }
 
-type Presence = Arc<Mutex<Vec<Vec<Camera>>>>;
+/// Caméras branchées, par fournisseur ; `None` avant la première recherche.
+type Presence = Arc<Mutex<Vec<Option<Vec<Camera>>>>>;
 
 /// Toutes les caméras. Chacune n'est ouverte qu'une fois, même si plusieurs éléments, l'aperçu et
 /// la bibliothèque la montrent.
@@ -69,6 +70,7 @@ pub struct Cameras {
     fournisseurs: Vec<Arc<dyn Fournisseur>>,
     presence: Presence,
     ouvertes: HashMap<String, Ouverte>,
+    connues: BTreeSet<String>,
 }
 
 impl Cameras {
@@ -80,7 +82,7 @@ impl Cameras {
     }
 
     pub fn avec(fournisseurs: Vec<Arc<dyn Fournisseur>>) -> Self {
-        let presence: Presence = Arc::new(Mutex::new(vec![Vec::new(); fournisseurs.len()]));
+        let presence: Presence = Arc::new(Mutex::new(vec![None; fournisseurs.len()]));
         for (rang, fournisseur) in fournisseurs.iter().cloned().enumerate() {
             let presence = Arc::downgrade(&presence);
             std::thread::spawn(move || {
@@ -88,25 +90,39 @@ impl Cameras {
                     let mut cameras = fournisseur.enumerer();
                     cameras.sort();
                     let Some(presence) = presence.upgrade() else { break };
-                    presence.lock().unwrap()[rang] = cameras;
+                    presence.lock().unwrap()[rang] = Some(cameras);
                     drop(presence);
                     std::thread::sleep(PERIODE_PRESENCE);
                 }
             });
         }
-        Self { fournisseurs, presence, ouvertes: HashMap::new() }
+        Self { fournisseurs, presence, ouvertes: HashMap::new(), connues: BTreeSet::new() }
+    }
+
+    /// Caméras déjà rencontrées, pour reconnaître celles qui changent de prise.
+    pub fn definir_connues(&mut self, connues: BTreeSet<String>) {
+        self.connues = connues;
+    }
+
+    /// Vrai une fois la première recherche terminée.
+    pub fn recherche_faite(&self) -> bool {
+        self.presence.lock().unwrap().iter().all(Option::is_some)
     }
 
     pub fn presentes(&self) -> Vec<Camera> {
-        self.presence.lock().unwrap().iter().flatten().cloned().collect()
+        self.reperer().into_iter().map(|(_, camera)| camera).collect()
     }
 
-    fn trouver(&self, id: &str) -> Option<(Arc<dyn Fournisseur>, Camera)> {
+    /// Caméras branchées, avec le rang de leur fournisseur.
+    fn reperer(&self) -> Vec<(usize, Camera)> {
         let presence = self.presence.lock().unwrap();
-        self.fournisseurs.iter().zip(presence.iter()).find_map(|(fournisseur, cameras)| {
-            let camera = cameras.iter().find(|c| c.id == id)?;
-            Some((fournisseur.clone(), camera.clone()))
-        })
+        let (rangs, mut cameras): (Vec<usize>, Vec<Camera>) = presence
+            .iter()
+            .enumerate()
+            .flat_map(|(rang, liste)| liste.iter().flatten().map(move |c| (rang, c.clone())))
+            .unzip();
+        reconnaitre(&mut cameras, &self.connues);
+        rangs.into_iter().zip(cameras).collect()
     }
 
     /// Garde ouvertes les caméras citées, rouvre celles qui reviennent, ferme les autres.
@@ -124,10 +140,12 @@ impl Cameras {
         }
         self.ouvertes.retain(|_, o| maintenant - o.dernier_besoin < FERMETURE);
 
-        let ids: Vec<String> = self.ouvertes.keys().cloned().collect();
-        for id in ids {
-            let presente = self.trouver(&id);
-            let ouverte = self.ouvertes.get_mut(&id).expect("clé lue juste au-dessus");
+        if self.ouvertes.is_empty() || !self.recherche_faite() {
+            return;
+        }
+        let presentes = self.reperer();
+        for (id, ouverte) in &mut self.ouvertes {
+            let presente = presentes.iter().find(|(_, c)| c.id == *id);
             match (&ouverte.capture, presente) {
                 (_, None) => {
                     ouverte.capture = None;
@@ -135,11 +153,11 @@ impl Cameras {
                     // Dès son retour, la caméra est rouverte sans délai.
                     ouverte.dernier_essai = maintenant - DELAI_NOUVEL_ESSAI;
                 }
-                (None, Some((fournisseur, camera))) => {
+                (None, Some((rang, camera))) => {
                     if maintenant - ouverte.dernier_essai >= DELAI_NOUVEL_ESSAI {
                         ouverte.dernier_essai = maintenant;
                         ouverte.derniere_image = maintenant;
-                        ouverte.capture = Some(fournisseur.ouvrir(&camera));
+                        ouverte.capture = Some(self.fournisseurs[*rang].ouvrir(camera));
                         // Un échec déjà connu reste annoncé jusqu'à la première image.
                         if ouverte.etat == Etat::Active
                             || ouverte.etat == Etat::Indisponible("débranchée".into())
@@ -168,7 +186,8 @@ impl Cameras {
     pub fn etat(&self, id: &str) -> Etat {
         match self.ouvertes.get(id) {
             Some(ouverte) => ouverte.etat.clone(),
-            None if self.trouver(id).is_some() => Etat::Ouverture,
+            None if !self.recherche_faite() => Etat::Ouverture,
+            None if self.presentes().iter().any(|c| c.id == id) => Etat::Ouverture,
             None => Etat::Indisponible("débranchée".into()),
         }
     }
@@ -187,26 +206,25 @@ impl Cameras {
     }
 }
 
-/// Retrouve une caméra mémorisée parmi celles qui sont branchées.
+/// Rend son identifiant connu à une caméra qui a changé de prise.
 ///
-/// Si elle a changé de prise, son identifiant diffère après le `@`. On la reconnaît alors au reste
-/// de l'identifiant, à condition qu'une seule caméra encore inconnue corresponde : deux webcams
-/// du même modèle sans numéro de série ne doivent pas être confondues.
-pub fn retrouver(
-    memorisee: &str,
-    presentes: &[String],
-    connues: &BTreeMap<String, String>,
-) -> Option<String> {
-    if presentes.iter().any(|id| id == memorisee) {
-        return Some(memorisee.to_string());
+/// Son identifiant diffère alors après le `@`. On la reconnaît au reste, à condition qu'il n'y ait
+/// qu'une possibilité : deux webcams du même modèle sans numéro de série ne doivent pas être
+/// confondues.
+fn reconnaitre(cameras: &mut [Camera], connues: &BTreeSet<String>) {
+    fn materiel(id: &str) -> Option<&str> {
+        id.rsplit_once('@').map(|(debut, _)| debut)
     }
-    let materiel = |id: &str| id.rsplit_once('@').map(|(debut, _)| debut.to_string());
-    let voulu = materiel(memorisee)?;
-    let mut candidates = presentes
-        .iter()
-        .filter(|id| materiel(id).as_ref() == Some(&voulu) && !connues.contains_key(*id));
-    let candidate = candidates.next()?;
-    candidates.next().is_none().then(|| candidate.clone())
+    let branchees: BTreeSet<String> = cameras.iter().map(|c| c.id.clone()).collect();
+    for camera in cameras.iter_mut().filter(|c| !connues.contains(&c.id)) {
+        let Some(modele) = materiel(&camera.id) else { continue };
+        let pareilles = |id: &&String| materiel(id) == Some(modele);
+        let nouvelles = branchees.difference(connues).filter(pareilles).count();
+        let mut absentes = connues.difference(&branchees).filter(pareilles);
+        if let (1, Some(absente), None) = (nouvelles, absentes.next(), absentes.next()) {
+            camera.id = absente.clone();
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -219,16 +237,13 @@ pub enum Choix {
 
 /// Caméra à utiliser pour un élément : la sienne, sinon la préférée, sinon une caméra libre.
 /// `utilisables` ne contient ni les caméras occupées ni celles dont l'accès est refusé.
-pub fn choisir(
-    memorisee: &str,
-    preferee: Option<&str>,
-    utilisables: &[String],
-    connues: &BTreeMap<String, String>,
-) -> Choix {
-    let trouvee = retrouver(memorisee, utilisables, connues)
-        .or_else(|| retrouver(preferee?, utilisables, connues));
+pub fn choisir(memorisee: &str, preferee: Option<&str>, utilisables: &[String]) -> Choix {
+    let trouvee = [Some(memorisee), preferee]
+        .into_iter()
+        .flatten()
+        .find(|id| utilisables.iter().any(|u| u == id));
     match (trouvee, utilisables) {
-        (Some(id), _) => Choix::Prendre(id),
+        (Some(id), _) => Choix::Prendre(id.to_string()),
         (None, []) => Choix::Aucune,
         (None, [seule]) => Choix::Prendre(seule.clone()),
         (None, plusieurs) => Choix::Demander(plusieurs.to_vec()),
@@ -245,35 +260,38 @@ mod tests {
         liste.iter().map(|id| id.to_string()).collect()
     }
 
-    fn connues(liste: &[&str]) -> BTreeMap<String, String> {
-        liste.iter().map(|id| (id.to_string(), String::new())).collect()
+    /// Identifiants donnés aux caméras branchées, compte tenu de celles déjà connues.
+    fn reconnues(branchees: &[&str], connues: &[&str]) -> Vec<String> {
+        let mut cameras: Vec<Camera> = branchees.iter().map(|id| camera(id)).collect();
+        reconnaitre(&mut cameras, &ids(connues).into_iter().collect());
+        cameras.into_iter().map(|c| c.id).collect()
     }
 
     #[test]
     fn camera_reconnue_meme_sur_une_autre_prise() {
-        let presentes = ids(&["usb:1:1:S@1-2", "usb:9:9:@1-3"]);
-        let trouver = |id| retrouver(id, &presentes, &BTreeMap::new());
-        assert_eq!(trouver("usb:9:9:@1-3").as_deref(), Some("usb:9:9:@1-3"));
-        assert_eq!(trouver("usb:1:1:S@2-1").as_deref(), Some("usb:1:1:S@1-2"));
-        assert_eq!(trouver("usb:7:7:@1-1"), None);
+        let connues = ["usb:1:1:S@2-1", "usb:9:9:@1-3"];
+        assert_eq!(reconnues(&["usb:1:1:S@1-2", "usb:9:9:@1-3"], &connues), connues);
+        assert_eq!(reconnues(&["usb:7:7:@1-1"], &connues), ["usb:7:7:@1-1"]);
+        assert_eq!(reconnues(&["mac:A"], &connues), ["mac:A"]);
     }
 
     #[test]
     fn deux_cameras_identiques_ne_sont_pas_confondues() {
         // Les deux sont connues : si l'une est débranchée, l'autre ne prend pas sa place.
-        let connues = connues(&["usb:1:1:@1-1", "usb:1:1:@1-2"]);
-        assert_eq!(retrouver("usb:1:1:@1-1", &ids(&["usb:1:1:@1-2"]), &connues), None);
+        let connues = ["usb:1:1:@1-1", "usb:1:1:@1-2"];
+        assert_eq!(reconnues(&["usb:1:1:@1-2"], &connues), ["usb:1:1:@1-2"]);
         // Deux inconnues du même modèle : impossible de savoir laquelle est la bonne.
-        let presentes = ids(&["usb:1:1:@1-3", "usb:1:1:@1-4"]);
-        assert_eq!(retrouver("usb:1:1:@1-1", &presentes, &connues), None);
+        let presentes = ["usb:1:1:@1-3", "usb:1:1:@1-4"];
+        assert_eq!(reconnues(&presentes, &connues[..1]), presentes);
+        // Une seconde webcam du même modèle, à côté de la première, est une nouvelle caméra.
+        let presentes = ["usb:1:1:@1-1", "usb:1:1:@1-4"];
+        assert_eq!(reconnues(&presentes, &connues[..1]), presentes);
     }
 
     #[test]
     fn choix_de_la_camera_au_demarrage() {
-        let rien = BTreeMap::new();
-        let choix = |memorisee, preferee, presentes: &[&str]| {
-            choisir(memorisee, preferee, &ids(presentes), &rien)
-        };
+        let choix =
+            |memorisee, preferee, presentes: &[&str]| choisir(memorisee, preferee, &ids(presentes));
         assert_eq!(choix("a", Some("b"), &["a", "b", "c"]), Choix::Prendre("a".into()));
         assert_eq!(choix("a", Some("b"), &["b", "c"]), Choix::Prendre("b".into()));
         assert_eq!(choix("a", None, &["c"]), Choix::Prendre("c".into()));

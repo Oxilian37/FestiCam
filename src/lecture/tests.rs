@@ -544,3 +544,108 @@ fn camera_revenue_ne_coupe_pas_l_element_affiche() {
     let vu = banc.derouler(11.0);
     assert_eq!(vu, suite(&[("b.png", 7.0), ("a.png", 3.0), ("cam1", 1.0)]));
 }
+
+impl Banc {
+    fn releve(&mut self, elements: Vec<Element>, immediate: bool) {
+        self.lecteur.preparer_releve(2, elements, Transition::Fondu, immediate);
+    }
+}
+
+#[test]
+fn passage_a_un_autre_modele_a_la_fin_de_l_element() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 4.0), image("b.png", 4.0)]);
+    banc.derouler(1.0);
+    banc.releve(vec![image("x.png", 2.0), image("y.png", 2.0)], false);
+    assert_eq!(banc.derouler(2.9), suite(&[("a.png", 2.9)]));
+    assert_eq!(banc.lecteur.programme(), 0);
+    banc.derouler(0.6);
+    assert_eq!((banc.a_l_ecran(), banc.lecteur.programme()), ("x.png".into(), 2));
+    let (sortante, genre, avancement) = banc.lecteur.composition().sortante.unwrap();
+    assert_eq!((cle(&sortante.contenu).as_str(), genre), ("a.png", Transition::Fondu));
+    assert!((avancement - 0.5).abs() < 0.05, "{avancement}");
+    // Le nouveau modèle part de son début, puis boucle sur lui-même.
+    assert_eq!(banc.noms(5.0), ["x.png", "y.png", "x.png"]);
+}
+
+#[test]
+fn passage_immediat_des_que_le_modele_est_charge() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 60.0)]);
+    banc.derouler(1.0);
+    banc.monde.lenteur = 2.0;
+    banc.releve(vec![image("x.png", 5.0)], true);
+    let vu = banc.derouler(4.0);
+    assert_eq!(vu, suite(&[("a.png", 2.0), ("x.png", 2.0)]), "aucun noir pendant le chargement");
+}
+
+#[test]
+fn releve_en_retard_garde_l_image_en_place() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 2.0), image("b.png", 2.0)]);
+    banc.derouler(1.5);
+    banc.monde.lenteur = 3.0;
+    banc.releve(vec![image("x.png", 5.0)], false);
+    assert_eq!(banc.noms(4.0), ["a.png", "x.png"]);
+}
+
+#[test]
+fn passage_avance_puis_annule() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 60.0)]);
+    banc.derouler(1.0);
+    let suivant = vec![image("x.png", 5.0)];
+    banc.releve(suivant.clone(), false);
+    banc.derouler(1.0);
+    let ouverts = banc.monde.ouverts.len();
+    banc.releve(suivant.clone(), true);
+    banc.pas();
+    assert_eq!((banc.a_l_ecran().as_str(), ouverts), ("x.png", 2), "rien n'est rechargé");
+
+    banc.releve(vec![image("z.png", 5.0)], false);
+    banc.pas();
+    banc.lecteur.annuler_releve();
+    assert_eq!(banc.noms(9.0), ["x.png"]);
+}
+
+#[test]
+fn releve_sans_element_disponible_laisse_le_modele_en_cours() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 2.0), image("b.png", 2.0)]);
+    banc.monde.pannes.insert("cam9".into());
+    banc.derouler(1.0);
+    banc.releve(vec![camera("cam9", 5.0)], true);
+    assert_eq!(banc.noms(4.0), ["a.png", "b.png", "a.png"]);
+    assert_eq!(banc.lecteur.evenements().last(), Some(&Evenement::ReleveImpossible));
+    assert_eq!(banc.lecteur.programme(), 0);
+}
+
+#[test]
+fn releve_dont_le_premier_element_manque() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 2.0)]);
+    banc.monde.pannes.insert("cam9".into());
+    banc.derouler(1.0);
+    banc.releve(vec![camera("cam9", 5.0), image("x.png", 5.0)], true);
+    banc.pas();
+    assert_eq!(banc.a_l_ecran(), "x.png");
+}
+
+#[test]
+fn passage_immediat_attend_la_fin_de_la_transition_en_cours() {
+    let mut premier = image("a.png", 3.0);
+    premier.transition = Transition::Fondu;
+    let mut banc = Banc::nouveau(vec![premier, image("b.png", 9.0)]);
+    banc.derouler(3.2);
+    banc.releve(vec![image("x.png", 5.0)], true);
+    banc.derouler(0.5);
+    assert_eq!(banc.a_l_ecran(), "b.png");
+    banc.derouler(0.5);
+    assert_eq!(banc.a_l_ecran(), "x.png");
+}
+
+#[test]
+fn releve_apres_une_camera_perdue_au_mauvais_moment() {
+    let mut banc = Banc::nouveau(vec![camera("cam1", 60.0), image("b.png", 9.0)]);
+    banc.derouler(1.0);
+    banc.monde.lenteur = 1.0;
+    banc.releve(vec![image("x.png", 5.0)], false);
+    banc.derouler(1.5);
+    banc.monde.pannes.insert("cam1".into());
+    let vu = banc.noms(2.0);
+    assert_eq!(vu, ["x.png"], "la caméra coupée met fin à son élément");
+}

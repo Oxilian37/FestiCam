@@ -73,15 +73,22 @@ struct Reception {
 /// Capture dont seule la dernière image compte : une image en retard est remplacée.
 pub struct CaptureFfmpeg {
     reception: Arc<Mutex<Reception>>,
-    processus: Arc<Mutex<Option<Arc<Processus>>>>,
+    controle: Arc<Mutex<Controle>>,
+}
+
+/// Permet de fermer la caméra sans attendre son image suivante, même en cours d'ouverture.
+#[derive(Default)]
+struct Controle {
+    fermee: bool,
+    processus: Option<Arc<Processus>>,
 }
 
 impl CaptureFfmpeg {
     /// `essais` donne les arguments d'entrée à essayer, du meilleur au plus simple.
     pub fn ouvrir(essais: impl FnOnce() -> Vec<Vec<String>> + Send + 'static) -> Self {
         let reception = Arc::new(Mutex::new(Reception::default()));
-        let processus = Arc::new(Mutex::new(None));
-        let (faible, partage) = (Arc::downgrade(&reception), processus.clone());
+        let controle = Arc::new(Mutex::new(Controle::default()));
+        let (faible, partage) = (Arc::downgrade(&reception), controle.clone());
         std::thread::spawn(move || {
             let mut raison = "ne répond pas".to_string();
             for arguments in essais() {
@@ -98,7 +105,7 @@ impl CaptureFfmpeg {
                 reception.lock().unwrap().echec = Some(raison);
             }
         });
-        Self { reception, processus }
+        Self { reception, controle }
     }
 }
 
@@ -111,7 +118,7 @@ enum Fin {
 fn capturer(
     arguments: &[String],
     reception: &Weak<Mutex<Reception>>,
-    partage: &Mutex<Option<Arc<Processus>>>,
+    partage: &Mutex<Controle>,
 ) -> Fin {
     let mut commande = ffmpeg::commande("ffmpeg");
     commande.args(["-loglevel", "error", "-nostdin", "-fflags", "nobuffer"]);
@@ -126,7 +133,13 @@ fn capturer(
         Ok(lance) => lance,
         Err(erreur) => return Fin::Refusee(erreur.to_string()),
     };
-    *partage.lock().unwrap() = Some(processus.clone());
+    {
+        let mut controle = partage.lock().unwrap();
+        if controle.fermee {
+            return Fin::Fermee;
+        }
+        controle.processus = Some(processus.clone());
+    }
     let mut recues = 0u64;
     if let Ok(mut flux) = FluxImages::ouvrir(flux) {
         let mut memoire = Vec::new();
@@ -138,7 +151,7 @@ fn capturer(
             recues += 1;
         }
     }
-    if reception.strong_count() == 0 {
+    if partage.lock().unwrap().fermee {
         return Fin::Fermee;
     }
     processus.arreter();
@@ -172,8 +185,9 @@ impl Capture for CaptureFfmpeg {
 
 impl Drop for CaptureFfmpeg {
     fn drop(&mut self) {
-        // Libère la caméra tout de suite, sans attendre l'image suivante.
-        if let Some(processus) = self.processus.lock().unwrap().take() {
+        let mut controle = self.controle.lock().unwrap();
+        controle.fermee = true;
+        if let Some(processus) = controle.processus.take() {
             processus.arreter();
         }
     }

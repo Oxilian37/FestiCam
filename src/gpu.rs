@@ -7,7 +7,6 @@ use winit::window::Window;
 
 #[derive(Clone)]
 pub struct Gpu {
-    #[expect(dead_code, reason = "servira à ouvrir la fenêtre du projecteur")]
     pub instance: Arc<wgpu::Instance>,
     pub adapter: Arc<wgpu::Adapter>,
     pub device: wgpu::Device,
@@ -23,11 +22,23 @@ impl Gpu {
             wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(affichage)),
         );
         let surface = instance.create_surface(fenetre).context("surface de l'éditeur")?;
+        Ok((Self::choisir(instance, Some(&surface))?, surface))
+    }
+
+    /// Pour les essais du rendu ; `None` si la machine n'a aucune carte utilisable.
+    #[cfg(test)]
+    pub fn sans_fenetre() -> Option<Self> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        Self::choisir(instance, None).ok()
+    }
+
+    fn choisir(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self> {
         let demander = |secours: bool| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: secours,
-                compatible_surface: Some(&surface),
+                compatible_surface: surface,
                 ..Default::default()
             }))
         };
@@ -43,10 +54,7 @@ impl Gpu {
             ..Default::default()
         }))
         .context("ouverture de la carte graphique")?;
-        Ok((
-            Self { instance: Arc::new(instance), adapter: Arc::new(adapter), device, queue },
-            surface,
-        ))
+        Ok(Self { instance: Arc::new(instance), adapter: Arc::new(adapter), device, queue })
     }
 
     pub fn nom_carte(&self) -> String {
