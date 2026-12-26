@@ -12,4 +12,10 @@
     <string name="camera_occupee">L’appareil photo est utilisé par une autre application.</string>
     <string name="camera_absente">Aucun appareil photo trouvé sur ce téléphone.</string>
     <string name="camera_panne">L’appareil photo ne répond pas. Nouvel essai en cours.</string>
+    <string name="camera_arriere">Caméra arrière</string>
+    <string name="camera_avant">Caméra avant</string>
+    <string name="qualite">Qualité : %1$s</string>
+    <string name="qualite_hd">HD</string>
+    <string name="qualite_moyenne">Moyenne</string>
+    <string name="qualite_basse">Basse</string>
 </resources>

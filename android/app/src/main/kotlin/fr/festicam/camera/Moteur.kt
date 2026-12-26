@@ -22,15 +22,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-enum class Objectif(val code: String, val facing: Int) {
-    ARRIERE("arriere", CameraMetadata.LENS_FACING_BACK),
-    AVANT("avant", CameraMetadata.LENS_FACING_FRONT),
+enum class Objectif(val code: String, val nom: Int, val facing: Int) {
+    ARRIERE("arriere", R.string.camera_arriere, CameraMetadata.LENS_FACING_BACK),
+    AVANT("avant", R.string.camera_avant, CameraMetadata.LENS_FACING_FRONT),
 }
 
-enum class Qualite(val code: String, val hauteur: Int) {
-    HD("hd", 720),
-    MOYENNE("moyenne", 576),
-    BASSE("basse", 432),
+enum class Qualite(val code: String, val nom: Int, val hauteur: Int) {
+    HD("hd", R.string.qualite_hd, 720),
+    MOYENNE("moyenne", R.string.qualite_moyenne, 576),
+    BASSE("basse", R.string.qualite_basse, 432),
 }
 
 enum class ErreurCamera(val code: String) {

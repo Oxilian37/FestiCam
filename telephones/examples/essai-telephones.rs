@@ -2,6 +2,9 @@
 //!
 //! `--compte-rendu FICHIER [--secondes N] [--telephones N]` fait le même essai sans fenêtre, écrit
 //! un résumé en JSON et une capture PNG par téléphone, et échoue si un téléphone n'a rien envoyé.
+//! `--parcours` change aussi les réglages de chaque téléphone et attend leur effet.
+//! `--reprise` attend que chaque flux s'arrête puis reprenne : à lancer en fermant puis en rouvrant
+//! l'application, ou en débranchant puis en rebranchant.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::collections::BTreeMap;
@@ -11,7 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use festicam_telephones::{Flux, Image, Options, Situation, Telephone, Telephones};
+use festicam_telephones::{
+    Flux, Image, Objectif, Options, Qualite, Reglage, Situation, Telephone, Telephones,
+};
 
 fn main() -> ExitCode {
     env_logger::init_from_env(
@@ -25,7 +30,9 @@ fn main() -> ExitCode {
     let nombre = |nom: &str, defaut| valeur(nom).and_then(|v| v.parse().ok()).unwrap_or(defaut);
     if let Some(fichier) = valeur("--compte-rendu") {
         let duree = Duration::from_secs(nombre("--secondes", 20));
-        return essayer(&PathBuf::from(fichier), duree, nombre("--telephones", 1) as usize);
+        let present = |nom: &str| arguments.iter().any(|a| a == nom);
+        let suites = Suites { parcours: present("--parcours"), reprise: present("--reprise") };
+        return essayer(&PathBuf::from(fichier), duree, nombre("--telephones", 1) as usize, suites);
     }
 
     let options = eframe::NativeOptions {
@@ -140,10 +147,36 @@ impl Fenetre {
                 }
             }
         }
+        regler(ui, &self.telephones, telephone);
         ui.label(resume(telephone, &image, vue.cadence.compter(image.numero)));
         if let Some((_, texture)) = &vue.texture {
             ui.add(egui::Image::new(texture).max_size(ui.available_size()).shrink_to_fit());
         }
+    }
+}
+
+fn regler(ui: &mut egui::Ui, telephones: &Telephones, telephone: &Telephone) {
+    let Some(etat) = &telephone.etat else { return };
+    let (mut objectif, mut qualite) = (etat.objectif, etat.qualite);
+    ui.horizontal(|ui| {
+        for (valeur, nom) in [(Objectif::Arriere, "Arrière"), (Objectif::Avant, "Avant")] {
+            if etat.objectifs.contains(&valeur) {
+                ui.selectable_value(&mut objectif, valeur, nom);
+            }
+        }
+        ui.separator();
+        for (valeur, nom) in
+            [(Qualite::Hd, "HD"), (Qualite::Moyenne, "Moyenne"), (Qualite::Basse, "Basse")]
+        {
+            ui.selectable_value(&mut qualite, valeur, nom);
+        }
+    });
+    let reglage = Reglage {
+        objectif: (objectif != etat.objectif).then_some(objectif),
+        qualite: (qualite != etat.qualite).then_some(qualite),
+    };
+    if reglage != Reglage::default() {
+        let _ = telephones.regler(&telephone.id, reglage);
     }
 }
 
@@ -202,6 +235,49 @@ impl eframe::App for Fenetre {
     }
 }
 
+struct Suites {
+    parcours: bool,
+    reprise: bool,
+}
+
+/// Attend une condition au plus 30 secondes et renvoie ce qu'il en est.
+fn attendre(condition: impl Fn() -> bool) -> bool {
+    let debut = Instant::now();
+    while !condition() {
+        if debut.elapsed() > Duration::from_secs(30) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// Change chaque réglage et vérifie que le téléphone l'annonce et continue de filmer.
+fn parcourir(telephones: &Telephones, flux: &Flux) -> Vec<(String, bool)> {
+    let etat = || telephones.liste().into_iter().find(|t| t.id == flux.id()).and_then(|t| t.etat);
+    let mut resultats = Vec::new();
+    for (nom, objectif, qualite) in [
+        ("qualité basse", None, Some(Qualite::Basse)),
+        ("caméra avant", Some(Objectif::Avant), None),
+        ("caméra arrière et HD", Some(Objectif::Arriere), Some(Qualite::Hd)),
+    ] {
+        let avant = flux.image().map_or(0, |i| i.numero);
+        let demande = telephones.regler(flux.id(), Reglage { objectif, qualite }).is_ok();
+        let annonce = attendre(|| {
+            etat().is_some_and(|e| {
+                objectif.is_none_or(|o| o == e.objectif)
+                    && qualite.is_none_or(|q| q == e.qualite)
+                    && e.video.is_some_and(|v| qualite != Some(Qualite::Basse) || v.hauteur <= 432)
+            })
+        });
+        // Quelques images de plus : les premières peuvent dater d'avant le changement.
+        let filme = attendre(|| flux.image().is_some_and(|i| i.numero > avant + 5));
+        log::info!("{nom} : demande {demande}, annonce {annonce}, images {filme}");
+        resultats.push((nom.to_owned(), demande && annonce && filme));
+    }
+    resultats
+}
+
 struct Mesure {
     flux: Flux,
     images: u64,
@@ -210,7 +286,7 @@ struct Mesure {
 }
 
 /// Essai sans fenêtre, pour les vérifications automatiques.
-fn essayer(fichier: &Path, duree: Duration, attendus: usize) -> ExitCode {
+fn essayer(fichier: &Path, duree: Duration, attendus: usize, suites: Suites) -> ExitCode {
     let (telephones, evenements) = Telephones::demarrer(Options::default());
     let debut = Instant::now();
     let mut mesures: BTreeMap<String, Mesure> = BTreeMap::new();
@@ -241,6 +317,22 @@ fn essayer(fichier: &Path, duree: Duration, attendus: usize) -> ExitCode {
         }
     }
 
+    let mut suivis: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
+    if suites.parcours {
+        for (id, mesure) in &mesures {
+            suivis.entry(id.clone()).or_default().extend(parcourir(&telephones, &mesure.flux));
+        }
+    }
+    if suites.reprise {
+        for (id, mesure) in &mesures {
+            log::info!("{id} : en attente de l'arrêt puis de la reprise");
+            let arret = attendre(|| mesure.flux.image().is_none());
+            let reprise = arret && attendre(|| mesure.flux.image().is_some());
+            suivis.entry(id.clone()).or_default().push(("arrêt".into(), arret));
+            suivis.entry(id.clone()).or_default().push(("reprise".into(), reprise));
+        }
+    }
+
     let liste = telephones.liste();
     let mut resumes = Vec::new();
     for (rang, (id, mesure)) in mesures.iter().enumerate() {
@@ -261,9 +353,11 @@ fn essayer(fichier: &Path, duree: Duration, attendus: usize) -> ExitCode {
                 "nom": t.nom, "presentation": t.presentation, "etat": t.etat,
             })),
             "capture": capture,
+            "suites": suivis.get(id),
         }));
     }
-    let reussi = resumes.len() >= attendus;
+    let suites_reussies = suivis.values().flatten().all(|(_, reussie)| *reussie);
+    let reussi = resumes.len() >= attendus && suites_reussies;
     let rapport = serde_json::json!({
         "reussi": reussi,
         "probleme": telephones.probleme(),

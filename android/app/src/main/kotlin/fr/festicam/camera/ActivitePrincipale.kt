@@ -20,6 +20,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.PopupMenu
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,8 +40,15 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     @Volatile
     private var connexion: Serveur.Connexion? = null
+
+    @Volatile
     private var objectif = Objectif.ARRIERE
+
+    @Volatile
     private var qualite = Qualite.HD
+    private lateinit var objectifs: List<Objectif>
+    private lateinit var boutonObjectif: Button
+    private lateinit var boutonQualite: Button
     private var visible = false
 
     override fun onCreate(sauvegarde: Bundle?) {
@@ -56,9 +64,17 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
             connexion?.envoyer(messageEtat())
             runOnUiThread(::afficher)
         }
-        if (Objectif.ARRIERE !in moteur.objectifsPresents()) {
-            moteur.objectifsPresents().firstOrNull()?.let { objectif = it }
+        objectifs = moteur.objectifsPresents()
+        val memoire = getPreferences(MODE_PRIVATE)
+        objectif = Objectif.entries.find { it.code == memoire.getString(OBJECTIF, null) } ?: objectif
+        qualite = Qualite.entries.find { it.code == memoire.getString(QUALITE, null) } ?: qualite
+        if (objectif !in objectifs) objectifs.firstOrNull()?.let { objectif = it }
+        boutonObjectif = findViewById(R.id.objectif)
+        boutonQualite = findViewById(R.id.qualite)
+        boutonObjectif.setOnClickListener {
+            regler(objectifs.firstOrNull { it != objectif } ?: objectif, qualite)
         }
+        boutonQualite.setOnClickListener { choisirQualite() }
         findViewById<SurfaceView>(R.id.apercu).holder.addCallback(this)
         suiviInclinaison = object : OrientationEventListener(this) {
             private var actuelle = 0
@@ -130,6 +146,32 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         }
     }
 
+    // --- Réglages ---
+
+    /** Seul chemin pour changer un réglage, depuis l'écran comme depuis l'ordinateur. */
+    private fun regler(nouvelObjectif: Objectif, nouvelleQualite: Qualite) {
+        if (nouvelObjectif in objectifs) objectif = nouvelObjectif
+        qualite = nouvelleQualite
+        getPreferences(MODE_PRIVATE).edit()
+            .putString(OBJECTIF, objectif.code).putString(QUALITE, qualite.code).apply()
+        if (visible && cameraAutorisee()) moteur.ouvrir(objectif, qualite)
+        connexion?.envoyer(messageEtat())
+        afficher()
+    }
+
+    private fun choisirQualite() {
+        val menu = PopupMenu(this, boutonQualite)
+        Qualite.entries.forEachIndexed { rang, choix ->
+            menu.menu.add(1, rang, rang, choix.nom).isChecked = choix == qualite
+        }
+        menu.menu.setGroupCheckable(1, true, true)
+        menu.setOnMenuItemClickListener {
+            regler(objectif, Qualite.entries[it.itemId])
+            true
+        }
+        menu.show()
+    }
+
     // --- Permission ---
 
     private fun cameraAutorisee() = Build.VERSION.SDK_INT < 23 ||
@@ -184,6 +226,9 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         val video = etat.video
         val relie = connexion != null
         var couleur = R.color.discret
+        boutonObjectif.setText(objectif.nom)
+        boutonObjectif.isEnabled = objectifs.size > 1
+        boutonQualite.text = getString(R.string.qualite, getString(qualite.nom))
         action.visibility = View.GONE
         texteEtat.text = when {
             !cameraAutorisee() -> {
@@ -243,7 +288,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         val etat = etat
         val json = JSONObject()
             .put("objectif", objectif.code)
-            .put("objectifs", JSONArray(moteur.objectifsPresents().map { it.code }))
+            .put("objectifs", JSONArray(objectifs.map { it.code }))
             .put("qualite", qualite.code)
             .put(
                 "qualites",
@@ -287,7 +332,12 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         runOnUiThread(::afficher)
     }
 
-    override fun reglage(json: JSONObject) = Unit
+    override fun reglage(json: JSONObject) = runOnUiThread {
+        regler(
+            Objectif.entries.find { it.code == json.optString(OBJECTIF) } ?: objectif,
+            Qualite.entries.find { it.code == json.optString(QUALITE) } ?: qualite,
+        )
+    }
 
     override fun demarrer(connexion: Serveur.Connexion) {
         moteur.diffuser(object : Destination {
@@ -313,5 +363,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     private companion object {
         const val DEMANDE_CAMERA = 1
+        const val OBJECTIF = "objectif"
+        const val QUALITE = "qualite"
     }
 }

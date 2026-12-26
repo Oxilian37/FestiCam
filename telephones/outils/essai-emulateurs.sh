@@ -50,13 +50,40 @@ for serie in "${series[@]}"; do
 done
 sleep 5
 
-essayer() {
-  echo "::group::$1"
-  "$programme" --compte-rendu "$rapport/$1.json" --secondes "$2" --telephones "$3" 2>&1
-  echo "::endgroup::"
+nombre=${#series[@]}
+essai() {
+  local nom=$1; shift
+  "$programme" --compte-rendu "$rapport/$nom.json" --telephones "$nombre" "$@" >"$rapport/$nom.txt" 2>&1
 }
-essayer image 30 ${#series[@]}
+resumer() {
+  jq -r --arg nom "$1" '.telephones[] | "\($nom) : \(.id) \(.largeur)x\(.hauteur) \(.telephone.etat.video.codec // "sans vidéo"), \(.images_par_seconde * 10 | round / 10) images/s, retard \(.retard_ms) ms, suites \(.suites // [] | tostring)"' "$rapport/$1.json"
+}
+verifier() {
+  if essai "$@"; then resumer "$1"; else
+    echo "::error::essai « $1 »"; tail -60 "$rapport/$1.txt"; exit 1
+  fi
+}
 
+echo "== Image"
+essai image --secondes 25 &
+attente=$!
+sleep 15
 for serie in "${series[@]}"; do
   adb -s "$serie" exec-out screencap -p >"$rapport/$serie.png" || true
 done
+wait $attente || { tail -60 "$rapport/image.txt"; exit 1; }
+resumer image
+
+echo "== Réglages demandés par l'ordinateur"
+verifier reglages --secondes 8 --parcours
+
+echo "== Application fermée puis rouverte"
+(
+  sleep 14
+  for serie in "${series[@]}"; do adb -s "$serie" shell am force-stop $application; done
+  sleep 6
+  for serie in "${series[@]}"; do
+    adb -s "$serie" shell am start -n $application/.ActivitePrincipale
+  done
+) >/dev/null &
+verifier reprise --secondes 8 --reprise

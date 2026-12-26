@@ -152,11 +152,11 @@ jobs:
           - { nom: "5.0 et 9 ensemble", images: "21;default;x86 28;default;x86_64" }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@v6
       - uses: actions/download-artifact@v8
         with:
           name: programme-essai
