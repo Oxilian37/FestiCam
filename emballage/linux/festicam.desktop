@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FestiCam
+GenericName=Diffusion sur vidéoprojecteur
+Comment=Diffuser caméras, images et vidéos en direct sur un vidéoprojecteur
+Exec=festicam
+Icon=festicam
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=caméra;projecteur;diffusion;webcam;festival;
+StartupWMClass=festicam

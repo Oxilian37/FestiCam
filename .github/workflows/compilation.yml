@@ -1,0 +1,180 @@
+name: Compilation
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+# Un nouveau push sur la même branche remplace la compilation en cours.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: Windows (installateur .exe)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      FFMPEG_VERSION: "8.1.2"
+      FFMPEG_SHA256: e25b682664025d49034c981afb4bae36238a40f29a3cc1c713ad9a8b5b3528f6
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compiler
+        run: cargo build --release --locked
+
+      - name: Récupérer FFmpeg
+        id: ffmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
+          curl.exe -fsSL --retry 5 -o ffmpeg.7z "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$archive.7z"
+          if ((Get-FileHash ffmpeg.7z -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw "FFmpeg : empreinte inattendue" }
+          7z x ffmpeg.7z -y -bso0
+          New-Item -ItemType Directory -Force dist\windows\licences | Out-Null
+          Copy-Item "$archive\bin\ffmpeg.exe", "$archive\bin\ffprobe.exe" dist\windows\
+          Copy-Item "$archive\LICENSE" dist\windows\licences\FFmpeg-GPLv3.txt
+          Copy-Item "$archive\README.txt" dist\windows\licences\FFmpeg-LISEZMOI.txt
+          Copy-Item assets\polices\LICENCE-Inter.txt dist\windows\licences\
+          Copy-Item target\release\festicam.exe dist\windows\
+          telephones\emballage\windows\recuperer-adb.ps1 dist\windows
+          bash emballage/recuperer-apk.sh dist\windows\FestiCam-Camera.apk
+
+      - name: Tests
+        shell: pwsh
+        run: |
+          $env:PATH = "$pwd\dist\windows;$env:PATH"
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Construire l'installateur
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" emballage\windows\festicam.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item dist\FestiCam-Installateur.exe | Format-List Name, Length
+
+      - name: Installer en silencieux et lancer l'application
+        shell: pwsh
+        run: |
+          $dossier = "$env:RUNNER_TEMP\FestiCam"
+          $installation = Start-Process dist\FestiCam-Installateur.exe -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dossier", "/LOG=$env:RUNNER_TEMP\installation.log"
+          if ($installation.ExitCode) { Get-Content "$env:RUNNER_TEMP\installation.log"; throw "installation : code $($installation.ExitCode)" }
+          Get-ChildItem $dossier -Recurse | Format-Table Name, Length
+
+          # Le PATH est réduit à Windows : FestiCam doit trouver sa propre copie de FFmpeg.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $rapport = "$env:RUNNER_TEMP\verification.json"
+          $application = Start-Process "$dossier\festicam.exe" -PassThru -ArgumentList "--verifier", $rapport -RedirectStandardError "$env:RUNNER_TEMP\festicam.log"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $cadre = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          # L'éditeur d'abord, puis la diffusion, qui commence après 7 secondes.
+          foreach ($vue in @{ nom = "editeur"; attente = 4 }, @{ nom = "projecteur"; attente = 8 }) {
+            Start-Sleep $vue.attente
+            $capture = New-Object System.Drawing.Bitmap $cadre.Width, $cadre.Height
+            [System.Drawing.Graphics]::FromImage($capture).CopyFromScreen($cadre.Location, [System.Drawing.Point]::Empty, $cadre.Size)
+            $capture.Save("$env:RUNNER_TEMP\windows-$($vue.nom).png")
+          }
+          if (-not $application.WaitForExit(90000)) { $application.Kill(); throw "FestiCam ne répond pas" }
+          Get-Content "$env:RUNNER_TEMP\festicam.log"
+          if (Test-Path $rapport) { Get-Content $rapport }
+          if ($application.ExitCode) { throw "FestiCam : code $($application.ExitCode)" }
+
+          $desinstallation = Start-Process "$dossier\unins000.exe" -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          if ($desinstallation.ExitCode) { throw "désinstallation : code $($desinstallation.ExitCode)" }
+
+      - name: Déposer l'installateur
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Windows
+          path: dist/FestiCam-Installateur.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Déposer le compte rendu du test
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-windows
+          path: |
+            ${{ runner.temp }}/windows-*.png
+            ${{ runner.temp }}/verification.json
+            ${{ runner.temp }}/festicam.log
+            ${{ runner.temp }}/installation.log
+
+  linux:
+    name: Linux (paquet .deb)
+    # La plus ancienne image proposée : le paquet s'installe ainsi sur plus de versions.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer les outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon-dev pkg-config dpkg-dev ffmpeg g++ nasm
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Style et analyse
+        run: cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --release --locked
+      - name: Compiler
+        run: cargo build --release --locked
+      - name: Récupérer l'application du téléphone
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: emballage/recuperer-apk.sh dist/FestiCam-Camera.apk
+      - name: Construire le paquet
+        run: emballage/linux/construire-deb.sh
+      - name: Installer avec apt et lancer l'application
+        run: emballage/linux/tester-deb.sh dist/*.deb rapport
+      - name: Déposer le paquet
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Linux
+          path: dist/*.deb
+          archive: false
+          if-no-files-found: error
+
+  linux-versions:
+    name: Paquet .deb sur Ubuntu, Debian et Mint
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "festicam_*.deb"
+          path: paquet
+          merge-multiple: true
+      - name: Installer et lancer sur chaque version
+        run: emballage/linux/tester-versions.sh "$(find paquet -name '*.deb' | head -1)"
+
+  macos:
+    name: macOS (compilation seule)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Vérifier la compilation
+        run: cargo check --locked --all-targets
