@@ -45,8 +45,15 @@ pub struct Appareil {
 pub struct Adb {
     adresse: SocketAddr,
     chemin: Option<PathBuf>,
-    /// Vrai si ce programme a lancé le serveur : lui seul doit alors l'arrêter.
-    lance: Mutex<bool>,
+    serveur: Mutex<Serveur>,
+}
+
+#[derive(Default)]
+struct Serveur {
+    /// Ce programme a lancé le serveur : lui seul doit alors l'arrêter.
+    lance: bool,
+    /// Le programme se termine : ne plus lancer de serveur.
+    ferme: bool,
 }
 
 impl Adb {
@@ -60,7 +67,7 @@ impl Adb {
         Self {
             adresse: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
             chemin,
-            lance: Mutex::new(false),
+            serveur: Mutex::default(),
         }
     }
 
@@ -72,9 +79,12 @@ impl Adb {
         if let Ok(flux) = self.tenter() {
             return Ok(flux);
         }
-        let mut lance = self.lance.lock().unwrap();
+        let mut serveur = self.serveur.lock().unwrap();
         if let Ok(flux) = self.tenter() {
             return Ok(flux);
+        }
+        if serveur.ferme {
+            return Err(ErreurAdb::Demarrage("arrêt en cours".into()));
         }
         let chemin = self.chemin.as_deref().ok_or(ErreurAdb::Introuvable)?;
         let statut = self
@@ -85,7 +95,7 @@ impl Adb {
         if !statut.success() {
             return Err(ErreurAdb::Demarrage(statut.to_string()));
         }
-        *lance = true;
+        serveur.lance = true;
         Ok(self.tenter()?)
     }
 
@@ -130,12 +140,13 @@ impl Adb {
         demander(&mut flux, service)?;
         Ok(flux)
     }
-}
 
-impl Drop for Adb {
-    fn drop(&mut self) {
-        // Sous Windows, un serveur resté en marche empêcherait de mettre à jour ou de désinstaller.
-        if *self.lance.lock().unwrap()
+    /// Arrête le serveur si ce programme l'a lancé. Sous Windows, un serveur resté en marche
+    /// empêcherait de mettre à jour ou de désinstaller.
+    pub fn fermer(&self) {
+        let mut serveur = self.serveur.lock().unwrap();
+        serveur.ferme = true;
+        if std::mem::take(&mut serveur.lance)
             && let Ok(mut flux) = self.tenter()
         {
             let _ = demander(&mut flux, "host:kill");

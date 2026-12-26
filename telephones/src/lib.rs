@@ -404,6 +404,8 @@ impl Drop for Telephones {
         for (_, session) in self.partage.telephones.lock().unwrap().drain(..) {
             session.arreter();
         }
+        // Ici et pas à la fin des fils : le programme peut se terminer avant eux.
+        self.partage.adb.fermer();
     }
 }
 
