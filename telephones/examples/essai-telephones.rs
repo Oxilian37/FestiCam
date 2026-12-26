@@ -129,6 +129,7 @@ impl Fenetre {
             cadence: Cadence::nouvelle(),
         });
         ui.heading(&telephone.nom);
+        regler(ui, &self.telephones, telephone);
         let Some(image) = vue.flux.image() else {
             vue.texture = None;
             ui.label(conseil(telephone));
@@ -149,7 +150,6 @@ impl Fenetre {
                 }
             }
         }
-        regler(ui, &self.telephones, telephone);
         ui.label(resume(telephone, &image, vue.cadence.compter(image.numero)));
         if let Some((_, texture)) = &vue.texture {
             ui.add(egui::Image::new(texture).max_size(ui.available_size()).shrink_to_fit());
