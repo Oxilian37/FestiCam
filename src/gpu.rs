@@ -1,5 +1,6 @@
 //! Accès au processeur graphique, partagé par l'éditeur, l'aperçu et la sortie projecteur.
 
+use std::cell::Cell;
 use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
@@ -27,9 +28,18 @@ impl Gpu {
         self.queue.present(image);
     }
 
-    fn configurer(&self, surface: &wgpu::Surface<'_>, config: &wgpu::SurfaceConfiguration) {
+    fn configurer(
+        &self,
+        surface: &wgpu::Surface<'_>,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> Result<()> {
         let _seul = self.envois.write().unwrap();
+        let erreurs = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(&self.device, config);
+        match pollster::block_on(erreurs.pop()) {
+            Some(erreur) => Err(erreur).context("la carte graphique refuse la fenêtre"),
+            None => Ok(()),
+        }
     }
 
     pub fn nouveau(
@@ -93,6 +103,8 @@ impl Gpu {
 pub struct Sortie {
     surface: wgpu::Surface<'static>,
     pub config: wgpu::SurfaceConfiguration,
+    /// Faux après un refus de la carte : demander une image à la surface ferait alors paniquer wgpu.
+    prete: Cell<bool>,
 }
 
 impl Sortie {
@@ -123,8 +135,8 @@ impl Sortie {
         } else {
             wgpu::PresentMode::AutoNoVsync
         };
-        gpu.configurer(&surface, &config);
-        Ok(Self { surface, config })
+        gpu.configurer(&surface, &config)?;
+        Ok(Self { surface, config, prete: Cell::new(true) })
     }
 
     pub fn redimensionner(&mut self, gpu: &Gpu, largeur: u32, hauteur: u32) {
@@ -133,16 +145,30 @@ impl Sortie {
         }
         self.config.width = largeur;
         self.config.height = hauteur;
-        gpu.configurer(&self.surface, &self.config);
+        self.configurer(gpu);
+    }
+
+    fn configurer(&self, gpu: &Gpu) {
+        let resultat = gpu.configurer(&self.surface, &self.config);
+        if let Err(erreur) = &resultat
+            && self.prete.get()
+        {
+            log::error!("{erreur:#}");
+        }
+        self.prete.set(resultat.is_ok());
     }
 
     /// Image à remplir, ou `None` si la fenêtre n'est pas affichable pour l'instant.
     pub fn image(&self, gpu: &Gpu) -> Option<wgpu::SurfaceTexture> {
         use wgpu::CurrentSurfaceTexture as Etat;
+        if !self.prete.get() {
+            self.configurer(gpu);
+            return None;
+        }
         match self.surface.get_current_texture() {
             Etat::Success(image) | Etat::Suboptimal(image) => Some(image),
             Etat::Outdated | Etat::Lost | Etat::Validation => {
-                gpu.configurer(&self.surface, &self.config);
+                self.configurer(gpu);
                 None
             }
             Etat::Timeout | Etat::Occluded => None,

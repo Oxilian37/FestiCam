@@ -334,7 +334,6 @@ impl Application {
             .with_window_icon(icone())
             .with_decorations(false)
             .with_active(false)
-            .with_window_level(WindowLevel::AlwaysOnTop)
             .with_position(moniteur.position())
             .with_inner_size(moniteur.size())
             .with_fullscreen(Some(Fullscreen::Borderless(Some(moniteur.clone()))));
@@ -342,6 +341,9 @@ impl Application {
         fenetre.set_cursor_visible(false);
         let surface = self.gpu.instance.create_surface(fenetre.clone())?;
         let sortie = Sortie::nouvelle(&self.gpu, surface, (ecran.largeur, ecran.hauteur), true)?;
+        // Seulement maintenant : Windows refuse d'attacher une surface à une fenêtre déjà plein
+        // écran et au premier plan.
+        fenetre.set_window_level(WindowLevel::AlwaysOnTop);
         self.definir_taille((ecran.largeur, ecran.hauteur));
         self.projecteur = Some(Projecteur { fenetre, ecran });
         Ok(Box::new(sortie))
