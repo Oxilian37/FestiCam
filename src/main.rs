@@ -11,7 +11,6 @@ mod medias;
 mod modele;
 mod moteur;
 mod preferences;
-mod son;
 mod veille;
 
 fn main() -> anyhow::Result<()> {

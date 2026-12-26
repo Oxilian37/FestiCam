@@ -22,7 +22,7 @@ struct Simulation {
 fn cle(contenu: &Contenu) -> String {
     match contenu {
         Contenu::Camera(id) => id.clone(),
-        Contenu::Image(chemin) | Contenu::Video { chemin, .. } => {
+        Contenu::Image(chemin) | Contenu::Video(chemin) => {
             chemin.file_name().unwrap().to_string_lossy().into_owned()
         }
     }
@@ -85,7 +85,7 @@ fn image(nom: &str, duree: f64) -> Element {
 }
 
 fn video(nom: &str, duree: f64) -> Element {
-    element(Source::Video { chemin: nom.into(), son: false }, duree)
+    element(Source::Video { chemin: nom.into() }, duree)
 }
 
 fn dossier(nom: &str, intervalle: f64, duree: f64) -> Element {
@@ -188,7 +188,7 @@ fn video_plus_courte_passe_au_suivant_et_plus_longue_est_coupee() {
 fn dossier_defile_selon_l_intervalle_et_les_reglages_individuels() {
     let mut element = dossier("d", 3.0, 10.0);
     let Source::Dossier(reglages) = &mut element.source else { unreachable!() };
-    reglages.fichiers.insert("b.png".into(), ReglageFichier { duree: Some(5.0), son: false });
+    reglages.fichiers.insert("b.png".into(), ReglageFichier { duree: Some(5.0) });
     let mut banc = Banc::nouveau(vec![element, image("fin.png", 2.0)]);
     banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png"]);
     let vu = banc.derouler(11.9);
@@ -648,4 +648,96 @@ fn releve_apres_une_camera_perdue_au_mauvais_moment() {
     banc.monde.pannes.insert("cam1".into());
     let vu = banc.noms(2.0);
     assert_eq!(vu, ["x.png"], "la caméra coupée met fin à son élément");
+}
+
+#[test]
+fn manuel_puis_retour_a_l_element_interrompu() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 4.0), image("b.png", 6.0)]);
+    banc.derouler(6.0);
+    banc.lecteur.montrer(image("m.png", 1.0), Transition::Fondu);
+    banc.pas();
+    assert_eq!(banc.a_l_ecran(), "m.png", "affichée tout de suite");
+    assert_eq!(banc.lecteur.composition().sortante.unwrap().1, Transition::Fondu);
+    assert_eq!(banc.noms(600.0), ["m.png"], "elle reste tant qu'on n'en change pas");
+    let (rang, temps) = banc.lecteur.position().unwrap();
+    assert!(rang == 1 && (temps - 6.0).abs() < 0.1, "tête de lecture à l'arrêt : {temps}");
+
+    banc.lecteur.montrer(image("n.png", 1.0), Transition::Fondu);
+    assert_eq!(banc.derouler(3.0), suite(&[("n.png", 3.0)]));
+    banc.lecteur.revenir(Transition::Fondu);
+    let vu = banc.derouler(5.0);
+    assert_eq!(vu, suite(&[("b.png", 4.0), ("a.png", 1.0)]));
+    assert!(!banc.lecteur.en_manuel());
+}
+
+#[test]
+fn manuel_video_en_boucle_et_dossier_sans_fin() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 4.0)]);
+    banc.monde.durees_video.insert("v.mp4".into(), 5.0);
+    banc.monde.dossiers.insert("d".into(), vec!["x.png", "y.png"]);
+    banc.derouler(1.0);
+    banc.lecteur.montrer(video("v.mp4", 1.0), Transition::Coupe);
+    assert_eq!(banc.derouler(12.0), suite(&[("v.mp4", 12.0)]));
+    let temps = banc.lecteur.composition().principale.unwrap().temps;
+    assert!((temps - 2.0).abs() < 0.2, "la vidéo a recommencé : {temps}");
+    banc.lecteur.montrer(dossier("d", 2.0, 1.0), Transition::Coupe);
+    let vu = banc.derouler(7.0);
+    assert_eq!(vu, suite(&[("x.png", 2.0), ("y.png", 2.0), ("x.png", 2.0), ("y.png", 1.0)]));
+}
+
+#[test]
+fn manuel_camera_debranchee_garde_sa_derniere_image() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 4.0)]);
+    let cam = camera("cam1", 1.0);
+    let id = cam.id;
+    banc.derouler(1.0);
+    banc.lecteur.montrer(cam, Transition::Fondu);
+    banc.derouler(2.0);
+    banc.monde.pannes.insert("cam1".into());
+    assert_eq!(banc.noms(30.0), ["cam1"], "ni noir, ni autre source");
+    let evenements = banc.lecteur.evenements();
+    assert_eq!(evenements, [Evenement::Saute { element: id, raison: "absent".into() }]);
+    banc.monde.pannes.clear();
+    assert_eq!(banc.noms(5.0), ["cam1"]);
+    assert_eq!(banc.lecteur.evenements(), [Evenement::Retabli { element: id }]);
+}
+
+#[test]
+fn manuel_source_indisponible_ne_change_rien() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 2.0), image("b.png", 2.0)]);
+    banc.monde.pannes.insert("cam9".into());
+    banc.derouler(1.0);
+    banc.lecteur.montrer(camera("cam9", 1.0), Transition::Fondu);
+    assert_eq!(banc.noms(2.0), ["a.png", "b.png"]);
+    assert!(!banc.lecteur.en_manuel());
+}
+
+#[test]
+fn retour_au_milieu_d_un_dossier_et_d_une_video() {
+    let mut banc = Banc::nouveau(vec![dossier("d", 3.0, 9.0), video("v.mp4", 10.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["x.png", "y.png", "z.png"]);
+    banc.derouler(4.0);
+    banc.lecteur.montrer(image("m.png", 1.0), Transition::Coupe);
+    banc.derouler(5.0);
+    banc.lecteur.revenir(Transition::Coupe);
+    let vu = banc.derouler(9.0);
+    assert_eq!(vu, suite(&[("y.png", 2.0), ("z.png", 3.0), ("v.mp4", 4.0)]));
+    banc.lecteur.montrer(image("m.png", 1.0), Transition::Coupe);
+    banc.derouler(1.0);
+    banc.lecteur.revenir(Transition::Coupe);
+    banc.derouler(1.0);
+    let vue = banc.lecteur.composition().principale.unwrap();
+    assert!((vue.depart - 4.0).abs() < 0.1, "{}", vue.depart);
+}
+
+#[test]
+fn retour_quand_la_camera_interrompue_a_disparu() {
+    let mut banc = Banc::nouveau(vec![image("a.png", 2.0), camera("cam1", 9.0)]);
+    banc.derouler(3.0);
+    banc.lecteur.montrer(image("m.png", 1.0), Transition::Coupe);
+    banc.derouler(1.0);
+    banc.monde.pannes.insert("cam1".into());
+    banc.lecteur.revenir(Transition::Coupe);
+    banc.pas();
+    assert_eq!(banc.a_l_ecran(), "a.png");
 }

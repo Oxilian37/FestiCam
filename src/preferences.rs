@@ -16,8 +16,6 @@ pub struct Preferences {
     pub camera_preferee: Option<String>,
     pub transition: Transition,
     pub duree_transition: f64,
-    /// `None` : sortie par défaut du système.
-    pub sortie_son: Option<String>,
     /// Nom donné à chaque caméra déjà rencontrée, par identifiant matériel.
     pub cameras: BTreeMap<String, String>,
     /// Images, vidéos et dossiers importés.
@@ -32,7 +30,6 @@ impl Default for Preferences {
             camera_preferee: None,
             transition: Transition::default(),
             duree_transition: DUREE_TRANSITION_DEFAUT,
-            sortie_son: None,
             cameras: BTreeMap::new(),
             sources: Vec::new(),
         }
@@ -101,7 +98,7 @@ mod tests {
     #[test]
     fn valeurs_de_depart_et_reglages_abimes() {
         let depart = Preferences::default();
-        assert_eq!((depart.duree_transition, &depart.sortie_son), (1.0, &None));
+        assert_eq!(depart.duree_transition, 1.0);
         assert_eq!(Preferences::depuis_texte("{abîmé"), depart);
         assert_eq!(Preferences::depuis_texte("{}"), depart);
         assert_eq!(Preferences::depuis_texte(r#"{"duree_transition":-5}"#).duree_transition, 0.1);

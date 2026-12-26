@@ -106,7 +106,6 @@ pub struct ReglageFichier {
     /// `None` : intervalle global du dossier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duree: Option<f64>,
-    pub son: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,28 +123,14 @@ impl Dossier {
     pub fn duree_fichier(&self, nom: &str) -> f64 {
         borner_duree(self.fichiers.get(nom).and_then(|r| r.duree).unwrap_or(self.intervalle))
     }
-
-    pub fn son_fichier(&self, nom: &str) -> bool {
-        self.fichiers.get(nom).is_some_and(|r| r.son)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Source {
-    Camera {
-        identifiant: String,
-        nom: String,
-    },
-    Image {
-        chemin: PathBuf,
-    },
-    Video {
-        chemin: PathBuf,
-        /// Coupé par défaut.
-        #[serde(default)]
-        son: bool,
-    },
+    Camera { identifiant: String, nom: String },
+    Image { chemin: PathBuf },
+    Video { chemin: PathBuf },
     Dossier(Dossier),
 }
 
@@ -153,7 +138,7 @@ impl Source {
     pub fn chemin(&self) -> Option<&Path> {
         match self {
             Self::Camera { .. } => None,
-            Self::Image { chemin } | Self::Video { chemin, .. } => Some(chemin),
+            Self::Image { chemin } | Self::Video { chemin } => Some(chemin),
             Self::Dossier(dossier) => Some(&dossier.chemin),
         }
     }
@@ -161,7 +146,7 @@ impl Source {
     pub fn definir_chemin(&mut self, nouveau: PathBuf) {
         match self {
             Self::Camera { .. } => {}
-            Self::Image { chemin } | Self::Video { chemin, .. } => *chemin = nouveau,
+            Self::Image { chemin } | Self::Video { chemin } => *chemin = nouveau,
             Self::Dossier(dossier) => dossier.chemin = nouveau,
         }
     }
@@ -170,7 +155,7 @@ impl Source {
     pub fn introuvable(&self) -> bool {
         match self {
             Self::Camera { .. } => false,
-            Self::Image { chemin } | Self::Video { chemin, .. } => !chemin.is_file(),
+            Self::Image { chemin } | Self::Video { chemin } => !chemin.is_file(),
             Self::Dossier(dossier) => !dossier.chemin.is_dir(),
         }
     }
@@ -305,8 +290,7 @@ mod tests {
 
     fn exemple() -> Modele {
         let mut fichiers = BTreeMap::new();
-        fichiers.insert("logo.png".to_string(), ReglageFichier { duree: Some(5.0), son: false });
-        fichiers.insert("clip.mp4".to_string(), ReglageFichier { duree: None, son: true });
+        fichiers.insert("logo.png".to_string(), ReglageFichier { duree: Some(5.0) });
         let dossier = Dossier {
             chemin: "/medias/soirée".into(),
             intervalle: 3.0,
@@ -320,7 +304,7 @@ mod tests {
             ),
             Element::nouveau(Source::Dossier(dossier), Transition::FonduNoir),
             Element::nouveau(
-                Source::Video { chemin: "/medias/ouverture.mp4".into(), son: true },
+                Source::Video { chemin: "/medias/ouverture.mp4".into() },
                 Transition::Balayage,
             ),
             Element::nouveau(
@@ -347,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn son_coupe_et_image_entiere_par_defaut() {
+    fn valeurs_par_defaut() {
         let modele = Modele::depuis_texte(
             r#"{"version":1,"nom":"m","elements":[
                 {"type":"video","chemin":"/a.mp4","duree":8},
@@ -355,12 +339,10 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        assert!(matches!(modele.elements[0].source, Source::Video { son: false, .. }));
         assert_eq!(modele.elements[0].cadrage, Cadrage::Entier);
         assert_eq!(modele.elements[0].duree_transition, None);
         let Source::Dossier(dossier) = &modele.elements[1].source else { panic!() };
-        assert!(!dossier.son_fichier("a.mp4"));
-        assert!(!dossier.son_fichier("absent.mp4"));
+        assert_eq!((dossier.ordre, dossier.duree_fichier("a.mp4")), (Ordre::Nom, 3.0));
     }
 
     #[test]
@@ -370,7 +352,6 @@ mod tests {
         assert_eq!(dossier.duree_fichier("logo.png"), 5.0);
         assert_eq!(dossier.duree_fichier("clip.mp4"), 3.0);
         assert_eq!(dossier.duree_fichier("autre.png"), 3.0);
-        assert!(dossier.son_fichier("clip.mp4"));
     }
 
     #[test]

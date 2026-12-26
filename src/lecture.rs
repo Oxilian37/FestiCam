@@ -25,7 +25,7 @@ const RESTE_NEGLIGEABLE: f64 = 0.05;
 pub enum Contenu {
     Camera(String),
     Image(PathBuf),
-    Video { chemin: PathBuf, son: bool },
+    Video(PathBuf),
 }
 
 /// Un média ouvert pour être montré une fois.
@@ -103,6 +103,18 @@ struct Reprise {
     position: usize,
     /// Temps déjà passé dans ce fichier.
     ecoule: f64,
+    /// Fichiers déjà montrés, si le passage a été interrompu.
+    montres: usize,
+}
+
+/// Modèle mis de côté pendant le mode manuel.
+#[derive(Clone)]
+struct Interruption {
+    programme: u64,
+    elements: Vec<Element>,
+    reprises: HashMap<u64, Reprise>,
+    rang: usize,
+    temps: f64,
 }
 
 enum ContenuPassage {
@@ -131,6 +143,8 @@ struct TransitionEnCours {
 /// Un autre modèle, ouvert d'avance pour prendre la suite sans interruption.
 struct Releve {
     lecteur: Box<Lecteur>,
+    /// Vrai : le modèle en cours est gardé pour y revenir.
+    interrompt: bool,
     /// Vrai : dès qu'il est prêt. Faux : à la fin de l'élément en cours.
     immediate: bool,
     transition: Transition,
@@ -160,6 +174,8 @@ pub struct Lecteur {
     releve: Option<Releve>,
     /// Numéro du modèle lu, donné par l'appelant.
     programme: u64,
+    /// Présent en mode manuel, quand une source choisie au clavier est à l'écran.
+    interrompu: Option<Box<Interruption>>,
 }
 
 impl Default for Lecteur {
@@ -179,6 +195,7 @@ impl Default for Lecteur {
             evenements: Vec::new(),
             releve: None,
             programme: 0,
+            interrompu: None,
         }
     }
 }
@@ -241,7 +258,54 @@ impl Lecteur {
         let mut lecteur = Lecteur { programme, en_marche: true, ..Default::default() };
         lecteur.definir_duree_transition(self.duree_transition);
         lecteur.definir(elements);
-        self.releve = Some(Releve { lecteur: Box::new(lecteur), immediate, transition });
+        self.releve =
+            Some(Releve { lecteur: Box::new(lecteur), interrompt: false, immediate, transition });
+    }
+
+    /// Montre une source tout de suite et la garde à l'écran. Le modèle en cours est mis de côté.
+    /// Une vidéo boucle, un dossier défile sans fin.
+    pub fn montrer(&mut self, element: Element, transition: Transition) {
+        let programme = element.id;
+        let element = Element { duree: f64::INFINITY, transition: Transition::Coupe, ..element };
+        self.releve = None;
+        self.preparer_releve(programme, vec![element], transition, true);
+        if let Some(releve) = &mut self.releve {
+            releve.interrompt = true;
+        }
+    }
+
+    /// Quitte le mode manuel : le modèle mis de côté reprend à l'élément interrompu.
+    pub fn revenir(&mut self, transition: Transition) {
+        self.releve = None;
+        let Some(interruption) = self.interrompu.as_deref().cloned() else { return };
+        let Interruption { programme, elements, reprises, rang, temps } = interruption;
+        self.preparer_releve(programme, elements, transition, true);
+        if let Some(Releve { lecteur, .. }) = &mut self.releve {
+            lecteur.reprises = reprises;
+            lecteur.depart = rang;
+            lecteur.prochain = Some(lecteur.nouveau_passage(rang, temps));
+        }
+    }
+
+    pub fn en_manuel(&self) -> bool {
+        self.interrompu.is_some()
+    }
+
+    fn interrompre(&self, passage: Option<&Passage>, sources: &mut impl Sources) -> Interruption {
+        let mut reprises = self.reprises.clone();
+        let (rang, temps) = match passage {
+            Some(passage) => {
+                let id = self.elements[passage.element].id;
+                match passage.arret(sources) {
+                    Some(reprise) => reprises.insert(id, reprise),
+                    None => reprises.remove(&id),
+                };
+                (passage.element, passage.temps)
+            }
+            None => (self.depart, 0.0),
+        };
+        let (programme, elements) = (self.programme, self.elements.clone());
+        Interruption { programme, elements, reprises, rang, temps }
     }
 
     pub fn annuler_releve(&mut self) {
@@ -253,7 +317,7 @@ impl Lecteur {
         let Some(releve) = &mut self.releve else { return false };
         let lecteur = &mut releve.lecteur;
         if !lecteur.elements.is_empty() {
-            lecteur.chercher_prochain(0, None, dt, sources);
+            lecteur.chercher_prochain(lecteur.depart, None, dt, sources);
         }
         self.evenements.append(&mut lecteur.evenements);
         let Some(mut prochain) = lecteur.prochain.take() else {
@@ -270,6 +334,12 @@ impl Lecteur {
     fn passer_la_main(&mut self, ancien: Option<Passage>, sources: &mut impl Sources) {
         let Some(releve) = self.releve.take() else { return };
         let mut lecteur = *releve.lecteur;
+        if releve.interrompt {
+            lecteur.interrompu = match self.interrompu.take() {
+                Some(deja) => Some(deja),
+                None => Some(Box::new(self.interrompre(ancien.as_ref(), sources))),
+            };
+        }
         lecteur.evenements = std::mem::take(&mut self.evenements);
         lecteur.duree_transition = self.duree_transition;
         lecteur.enchainer(None, 0.0, sources);
@@ -307,11 +377,15 @@ impl Lecteur {
     }
 
     /// Élément montré, et position dans le modèle en secondes.
+    /// En mode manuel, c'est l'endroit où le modèle a été interrompu.
     pub fn position(&self) -> Option<(usize, f64)> {
-        let passage = self.courant.as_ref()?;
-        let avant: f64 = self.elements[..passage.element].iter().map(|e| e.duree).sum();
-        let duree = self.elements[passage.element].duree;
-        Some((passage.element, avant + passage.temps.min(duree)))
+        let (elements, rang, temps) = match (&self.interrompu, &self.courant) {
+            (Some(i), _) => (&i.elements, i.rang, i.temps),
+            (None, Some(passage)) => (&self.elements, passage.element, passage.temps),
+            (None, None) => return None,
+        };
+        let avant: f64 = elements[..rang].iter().map(|e| e.duree).sum();
+        Some((rang, avant + temps.min(elements[rang].duree)))
     }
 
     /// Remplace le modèle sans couper ce qui est affiché quand l'élément montré n'a pas changé.
@@ -434,6 +508,11 @@ impl Lecteur {
             self.passer_la_main(Some(passage), sources);
             return;
         }
+        if perdu && self.en_manuel() {
+            // La dernière image reste en place ; une caméra rebranchée reprend d'elle-même.
+            self.courant = Some(passage);
+            return;
+        }
         if self.releve.is_some() && fini && !perdu {
             // La relève n'est pas encore prête : l'image en place reste, sans entamer la suite.
             self.courant = Some(passage);
@@ -477,7 +556,7 @@ impl Lecteur {
             self.courant = ancien;
             return;
         }
-        nouveau.temps = depassement;
+        nouveau.temps += depassement;
         if let Some(ancien) = ancien {
             let element = &self.elements[ancien.element];
             let genre = element.transition;
@@ -552,23 +631,13 @@ impl Lecteur {
 
     /// Note où un dossier s'arrête s'il n'a pas tout montré, pour continuer là à la boucle suivante.
     fn retenir(&mut self, passage: &Passage, sources: &mut impl Sources) {
-        let ContenuPassage::Dossier(defilement) = &passage.contenu else { return };
         let id = self.elements[passage.element].id;
         self.reprises.remove(&id);
-        let (Some(liste), Some(vue)) = (&defilement.liste, &defilement.courante) else { return };
-        let duree = defilement.dossier.duree_fichier(&liste[defilement.position].nom);
-        let ecoule = vue.depart + vue.temps;
-        let reste = sources.reste(vue).map_or(duree - ecoule, |r| r.min(duree - ecoule));
-        let montre = reste <= RESTE_NEGLIGEABLE || sources.etat(vue) == Etat::Terminee;
-        if defilement.montres + usize::from(montre) >= liste.len() {
-            return;
+        if let Some(arret) = passage.arret(sources)
+            && arret.montres < arret.liste.len()
+        {
+            self.reprises.insert(id, Reprise { montres: 0, ..arret });
         }
-        let (position, ecoule) = if montre {
-            ((defilement.position + 1) % liste.len(), 0.0)
-        } else {
-            (defilement.position, ecoule)
-        };
-        self.reprises.insert(id, Reprise { liste: liste.clone(), position, ecoule });
     }
 
     /// Signale une seule fois qu'un élément est sauté, puis une fois qu'il est revenu.
@@ -606,9 +675,7 @@ impl Lecteur {
         let contenu = match &element.source {
             Source::Camera { identifiant, .. } => simple(Contenu::Camera(identifiant.clone()), 0.0),
             Source::Image { chemin } => simple(Contenu::Image(chemin.clone()), 0.0),
-            Source::Video { chemin, son } => {
-                simple(Contenu::Video { chemin: chemin.clone(), son: *son }, temps)
-            }
+            Source::Video { chemin } => simple(Contenu::Video(chemin.clone()), temps),
             Source::Dossier(dossier) => ContenuPassage::Dossier(DefilementDossier {
                 dossier: dossier.clone(),
                 cadrage: element.cadrage,
@@ -749,10 +816,7 @@ impl DefilementDossier {
         let fichier = &self.liste.as_ref().expect("liste lue")[position];
         let contenu = match fichier.genre {
             Genre::Image => Contenu::Image(fichier.chemin.clone()),
-            Genre::Video => Contenu::Video {
-                chemin: fichier.chemin.clone(),
-                son: self.dossier.son_fichier(&fichier.nom),
-            },
+            Genre::Video => Contenu::Video(fichier.chemin.clone()),
         };
         let (depart, temps) = match fichier.genre {
             Genre::Image => (0.0, depart),
@@ -778,6 +842,8 @@ impl DefilementDossier {
     /// Fichier par lequel continuer. Le dossier a pu changer entre-temps : si ce fichier a
     /// disparu, on prend le premier de ceux qui le suivaient.
     fn reprendre(&mut self, reprise: Reprise, liste: &mut [Fichier]) -> usize {
+        self.montres = reprise.montres;
+        self.decalage = 0.0;
         if self.dossier.ordre == Ordre::Aleatoire {
             // Le même tirage continue, sinon des fichiers déjà montrés reviendraient avant les
             // autres. Les nouveaux fichiers passent à la fin.
@@ -804,6 +870,23 @@ impl Passage {
             ContenuPassage::Simple(vue) => Some(vue),
             ContenuPassage::Dossier(defilement) => defilement.courante.as_ref(),
         }
+    }
+
+    /// Endroit où en est un dossier.
+    fn arret(&self, sources: &mut impl Sources) -> Option<Reprise> {
+        let ContenuPassage::Dossier(defilement) = &self.contenu else { return None };
+        let (liste, vue) = (defilement.liste.as_ref()?, defilement.courante.as_ref()?);
+        let duree = defilement.dossier.duree_fichier(&liste[defilement.position].nom);
+        let ecoule = vue.depart + vue.temps;
+        let reste = sources.reste(vue).map_or(duree - ecoule, |r| r.min(duree - ecoule));
+        let montre = reste <= RESTE_NEGLIGEABLE || sources.etat(vue) == Etat::Terminee;
+        let (position, ecoule) = if montre {
+            ((defilement.position + 1) % liste.len(), 0.0)
+        } else {
+            (defilement.position, ecoule)
+        };
+        let montres = defilement.montres + usize::from(montre);
+        Some(Reprise { liste: liste.clone(), position, ecoule, montres })
     }
 
     fn vue_simple(&self) -> Option<&Vue> {

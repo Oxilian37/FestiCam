@@ -15,7 +15,6 @@ use crate::gpu::{Gpu, Sortie};
 use crate::lecture::{Contenu, Etat, Evenement, Lecteur, Sources, Vue};
 use crate::medias::{self, Image, video};
 use crate::modele::{DUREE_TRANSITION_DEFAUT, Dossier, Element, Transition};
-use crate::son::Son;
 
 pub enum Commande {
     /// Modèle montré par l'aperçu de l'éditeur.
@@ -24,7 +23,6 @@ pub enum Commande {
     Pause,
     AllerA(usize, f64),
     Transitions(f64),
-    SortieSon(Option<String>),
     /// Caméras déjà rencontrées.
     CamerasConnues(BTreeSet<String>),
     /// Caméras à garder ouvertes en plus de celles des modèles.
@@ -45,6 +43,13 @@ pub enum Commande {
         immediat: bool,
     },
     AnnulerPassage,
+    /// Mode manuel : montre cette source tout de suite et la garde à l'écran.
+    Montrer {
+        element: Element,
+        transition: Transition,
+    },
+    /// Fin du mode manuel : le modèle reprend à l'élément interrompu.
+    Revenir(Transition),
     /// Le projecteur a disparu : la diffusion attend son retour.
     Suspendre,
     Reprendre(Box<Sortie>),
@@ -66,6 +71,8 @@ pub struct Apercu {
 pub struct EtatCanal {
     pub programme: u64,
     pub en_marche: bool,
+    /// Une source choisie au clavier est à l'écran.
+    pub manuel: bool,
     /// Rang de l'élément montré, et position dans le modèle en secondes.
     pub position: Option<(usize, f64)>,
     pub a_l_ecran: Option<String>,
@@ -83,7 +90,6 @@ pub struct Publication {
     pub etats: HashMap<String, cameras::Etat>,
     pub images_cameras: HashMap<String, Apercu>,
     pub evenements: Vec<Evenement>,
-    pub problemes: Vec<String>,
     /// Images présentées sur le projecteur depuis le début de la diffusion.
     pub images_projetees: u64,
 }
@@ -118,7 +124,6 @@ impl Moteur {
         let mut partage = self.publication.lock().unwrap();
         let copie = partage.clone();
         partage.evenements.clear();
-        partage.problemes.clear();
         copie
     }
 }
@@ -147,6 +152,7 @@ impl Canal {
         EtatCanal {
             programme: self.lecteur.programme(),
             en_marche: self.lecteur.en_marche(),
+            manuel: self.lecteur.en_manuel(),
             position: self.lecteur.position(),
             a_l_ecran: self.lecteur.composition().principale.map(|vue| vue.nom.clone()),
             image: Apercu {
@@ -164,7 +170,6 @@ struct Commun {
     duree_transition: f64,
     cameras: Cameras,
     cameras_voulues: BTreeSet<String>,
-    son: Son,
 }
 
 struct Fil {
@@ -195,7 +200,6 @@ impl Fil {
                 duree_transition: DUREE_TRANSITION_DEFAUT,
                 cameras: Cameras::nouvelles(),
                 cameras_voulues: BTreeSet::new(),
-                son: Son::default(),
             },
             apercu: Canal {
                 lecteur: Lecteur::default(),
@@ -273,7 +277,6 @@ impl Fil {
                     antenne.lecteur.definir_duree_transition(duree);
                 }
             }
-            Commande::SortieSon(sortie) => self.commun.son.choisir(sortie),
             Commande::CamerasConnues(ids) => self.commun.cameras.definir_connues(ids),
             Commande::CamerasVoulues(ids) => self.cameras_supplementaires = ids,
             Commande::Taille(taille) => {
@@ -312,6 +315,16 @@ impl Fil {
             Commande::AnnulerPassage => {
                 if let Some(antenne) = &mut self.antenne {
                     antenne.lecteur.annuler_releve();
+                }
+            }
+            Commande::Montrer { element, transition } => {
+                if let Some(antenne) = &mut self.antenne {
+                    antenne.lecteur.montrer(element, transition);
+                }
+            }
+            Commande::Revenir(transition) => {
+                if let Some(antenne) = &mut self.antenne {
+                    antenne.lecteur.revenir(transition);
                 }
             }
             Commande::Suspendre => {
@@ -356,27 +369,12 @@ impl Fil {
             fraiches.push(cle);
         }
 
-        let mut audibles = Vec::new();
-        let en_diffusion = self.antenne.is_some();
-        for (canal, a_l_antenne) in std::iter::once((&mut self.apercu, false))
-            .chain(self.antenne.iter_mut().map(|canal| (canal, true)))
-        {
-            // Pendant la diffusion, seul le modèle diffusé s'entend.
-            let audible = canal.lecteur.en_marche() && a_l_antenne == en_diffusion;
-            composer(
-                canal,
-                &mut self.compositeur,
-                &commun.son,
-                audible,
-                &mut fraiches,
-                &mut audibles,
-            );
+        for canal in std::iter::once(&mut self.apercu).chain(&mut self.antenne) {
+            composer(canal, &mut self.compositeur, &mut fraiches);
         }
-        commun.son.taire_sauf(&audibles);
 
         let canaux = || std::iter::once(&self.apercu).chain(&self.antenne);
         let ouvertes: Vec<u64> = canaux().flat_map(|c| c.medias.ouverts.keys().copied()).collect();
-        commun.son.conserver(&ouvertes);
         // La dernière image d'une caméra perdue reste le temps qu'elle soit remplacée.
         let montrees: Vec<Cle> = canaux()
             .filter_map(|c| c.scene.as_ref())
@@ -411,13 +409,11 @@ impl Fil {
             cameras.iter().map(|c| (c.id.clone(), self.commun.cameras.etat(&c.id))).collect();
         let mut evenements = self.apercu.lecteur.evenements();
         evenements.extend(self.antenne.iter_mut().flat_map(|canal| canal.lecteur.evenements()));
-        let probleme = self.commun.son.probleme();
 
         let mut publication = self.publication.lock().unwrap();
         publication.apercu = Some(self.apercu.etat());
         publication.antenne = self.antenne.as_ref().map(Canal::etat);
         publication.evenements.extend(evenements);
-        publication.problemes.extend(probleme);
         publication.recherche_faite = self.commun.cameras.recherche_faite();
         publication.cameras = cameras;
         publication.etats = etats;
@@ -427,30 +423,14 @@ impl Fil {
 }
 
 /// Envoie les nouvelles images d'une lecture à la carte graphique et compose le résultat.
-fn composer(
-    canal: &mut Canal,
-    compositeur: &mut Compositeur,
-    son: &Son,
-    audible: bool,
-    fraiches: &mut Vec<Cle>,
-    audibles: &mut Vec<u64>,
-) {
+fn composer(canal: &mut Canal, compositeur: &mut Compositeur, fraiches: &mut Vec<Cle>) {
     let composition = canal.lecteur.composition();
-    let avancement = composition.sortante.map_or(1.0, |(_, _, t)| t);
-    let visibles = composition
-        .principale
-        .map(|vue| (vue, avancement))
-        .into_iter()
-        .chain(composition.sortante.map(|(vue, _, _)| (vue, 1.0 - avancement)));
-    for (vue, presence) in visibles {
+    let sortante = composition.sortante.map(|(vue, _, _)| vue);
+    for vue in composition.principale.into_iter().chain(sortante) {
         if let Some(image) = canal.medias.image(vue) {
             compositeur.charger(&Cle::Vue(vue.id), &image);
             canal.medias.recycler(vue, image);
             fraiches.push(Cle::Vue(vue.id));
-        }
-        if audible && matches!(vue.contenu, Contenu::Video { son: true, .. }) {
-            son.jouer(vue.id, vue.temps, presence as f32);
-            audibles.push(vue.id);
         }
     }
     let couche = |vue: &Vue| Couche {
@@ -548,9 +528,6 @@ impl Sources for Acces<'_> {
         if let Contenu::Camera(id) = &vue.contenu {
             self.commun.cameras_voulues.insert(id.clone());
         }
-        if let Contenu::Video { chemin, son: true } = &vue.contenu {
-            self.commun.son.preparer(vue.id, chemin, vue.depart);
-        }
         let (taille, cadrage) = (self.commun.taille, vue.cadrage);
         self.medias.ouverts.entry(vue.id).or_insert_with(|| match &vue.contenu {
             Contenu::Camera(_) => Ouvert::Camera,
@@ -561,7 +538,7 @@ impl Sources for Acces<'_> {
                 });
                 Ouvert::Image { attendue, montree: false }
             }
-            Contenu::Video { chemin, .. } => {
+            Contenu::Video(chemin) => {
                 Ouvert::Video(video::Lecture::ouvrir(chemin.clone(), vue.depart, taille, cadrage))
             }
         });

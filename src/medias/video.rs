@@ -21,7 +21,6 @@ pub struct Infos {
     pub hauteur: u32,
     pub cadence: f64,
     pub duree: Option<f64>,
-    pub audio: bool,
     couleurs_inconnues: bool,
 }
 
@@ -74,7 +73,6 @@ fn interpreter(json: &serde_json::Value) -> Result<Infos> {
         hauteur,
         cadence: cadence.clamp(1.0, CADENCE_MAX),
         duree: nombre(&video["duration"]).or_else(|| nombre(&json["format"]["duration"])),
-        audio: flux.iter().any(|f| f["codec_type"] == "audio"),
         couleurs_inconnues,
     })
 }
@@ -287,7 +285,6 @@ mod tests {
         );
         let infos = sonder(&chemin).unwrap();
         assert_eq!((infos.largeur, infos.hauteur, infos.cadence), (320, 180, 25.0));
-        assert!(infos.audio);
         assert!((infos.duree.unwrap() - 1.0).abs() < 0.1);
 
         let lecture = Lecture::ouvrir(chemin.clone(), 0.0, (160, 90), Cadrage::Entier);
