@@ -16,6 +16,31 @@ pub struct Ecran {
     pub principal: bool,
 }
 
+/// Sous X11, winit s'abonne aux changements d'écran mais Xlib jette ces événements tant que
+/// libXrandr ne les lui a pas décrits : la liste des écrans resterait celle du démarrage.
+#[cfg(target_os = "linux")]
+pub fn suivre_branchements(boucle: &ActiveEventLoop) {
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+
+    let Ok(RawDisplayHandle::Xlib(affichage)) = boucle.display_handle().map(|h| h.as_raw()) else {
+        return;
+    };
+    let Some(affichage) = affichage.display else { return };
+    match x11_dl::xrandr::Xrandr::open() {
+        Ok(xrandr) => {
+            let (mut evenement, mut erreur) = (0, 0);
+            // SAFETY : l'affichage appartient à la boucle de winit, encore ouverte, et l'appel a
+            // lieu dans son fil.
+            unsafe {
+                (xrandr.XRRQueryExtension)(affichage.as_ptr().cast(), &mut evenement, &mut erreur);
+            }
+            // Xlib garde des pointeurs vers la bibliothèque : elle doit rester chargée.
+            std::mem::forget(xrandr);
+        }
+        Err(erreur) => log::warn!("libXrandr absente, branchements non suivis : {erreur}"),
+    }
+}
+
 pub fn lister(boucle: &ActiveEventLoop) -> Vec<(Ecran, MonitorHandle)> {
     let principal = boucle.primary_monitor();
     boucle

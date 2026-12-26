@@ -164,6 +164,8 @@ fn nommer(attributs: WindowAttributes) -> WindowAttributes {
 
 impl Application {
     fn ouvrir(boucle: &ActiveEventLoop) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        ecrans::suivre_branchements(boucle);
         let preferences = Preferences::charger();
         let fenetre = Arc::new(
             boucle.create_window(nommer(
@@ -275,7 +277,11 @@ impl Application {
         }
         self.dernier_controle = Some(Instant::now());
         let presents = ecrans::lister(boucle);
-        self.interface.ecrans = presents.iter().map(|(ecran, _)| ecran.clone()).collect();
+        let ecrans: Vec<Ecran> = presents.iter().map(|(ecran, _)| ecran.clone()).collect();
+        if ecrans != self.interface.ecrans {
+            log::info!("écrans : {ecrans:?}");
+        }
+        self.interface.ecrans = ecrans;
         self.interface.ecran_editeur =
             self.editeur.fenetre.current_monitor().and_then(|moniteur| {
                 presents.iter().find(|(_, m)| *m == moniteur).map(|(ecran, _)| ecran.clone())
@@ -540,8 +546,8 @@ impl Editeur {
             self.rendu.render(&mut passe, triangles, &ecran);
         }
         commandes.push(encodeur.finish());
-        gpu.queue.submit(commandes);
-        gpu.queue.present(image);
+        gpu.envoyer(commandes);
+        gpu.presenter(image);
         self.images += 1;
     }
 }

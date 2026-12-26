@@ -9,6 +9,7 @@ pub const FOND: Color32 = Color32::from_rgb(24, 24, 27);
 pub const CADRE: Color32 = Color32::from_rgb(32, 32, 36);
 pub const RELIEF: Color32 = Color32::from_rgb(41, 41, 46);
 pub const REMPLI: Color32 = Color32::from_rgb(52, 52, 58);
+pub const CASE: Color32 = Color32::from_rgb(80, 80, 90);
 pub const TRAIT: Color32 = Color32::from_rgb(62, 62, 69);
 pub const TEXTE: Color32 = Color32::from_rgb(232, 232, 236);
 pub const TEXTE_2: Color32 = Color32::from_rgb(166, 166, 176);
@@ -101,6 +102,9 @@ pub fn installer(ctx: &egui::Context) {
             etat.expansion = 0.0;
             etat.corner_radius = CornerRadius::same(4);
         }
+        // Fond des cases à cocher et des boutons radio.
+        v.widgets.inactive.bg_fill = CASE;
+        v.widgets.hovered.bg_fill = CASE;
     });
 }
 

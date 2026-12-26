@@ -213,7 +213,7 @@ impl Compositeur {
             passe.set_bind_group(0, groupe, &[]);
             passe.draw(0..3, 0..1);
         }
-        self.gpu.queue.submit([encodeur.finish()]);
+        self.gpu.envoyer([encodeur.finish()]);
     }
 
     pub fn composer(&self, cible: &Cible, scene: &Scene) {
@@ -264,7 +264,7 @@ impl Compositeur {
             ],
         );
         self.dessiner(copie, &groupe, &image.texture.create_view(&Default::default()));
-        self.gpu.queue.present(image);
+        self.gpu.presenter(image);
         true
     }
 }
@@ -379,7 +379,7 @@ mod tests {
             },
             cible.texture.size(),
         );
-        c.gpu.queue.submit([encodeur.finish()]);
+        c.gpu.envoyer([encodeur.finish()]);
         tampon.slice(..).map_async(wgpu::MapMode::Read, |resultat| resultat.unwrap());
         c.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let octets = tampon.slice(..).get_mapped_range().unwrap();

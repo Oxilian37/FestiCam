@@ -1,6 +1,6 @@
 //! Accès au processeur graphique, partagé par l'éditeur, l'aperçu et la sortie projecteur.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use winit::window::Window;
@@ -11,9 +11,27 @@ pub struct Gpu {
     pub adapter: Arc<wgpu::Adapter>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// wgpu refuse de reconfigurer une fenêtre pendant qu'un autre fil envoie du travail à la
+    /// carte : les envois se partagent ce verrou, une reconfiguration le prend seule.
+    envois: Arc<RwLock<()>>,
 }
 
 impl Gpu {
+    pub fn envoyer(&self, commandes: impl IntoIterator<Item = wgpu::CommandBuffer>) {
+        let _partage = self.envois.read().unwrap();
+        self.queue.submit(commandes);
+    }
+
+    pub fn presenter(&self, image: wgpu::SurfaceTexture) {
+        let _partage = self.envois.read().unwrap();
+        self.queue.present(image);
+    }
+
+    fn configurer(&self, surface: &wgpu::Surface<'_>, config: &wgpu::SurfaceConfiguration) {
+        let _seul = self.envois.write().unwrap();
+        surface.configure(&self.device, config);
+    }
+
     pub fn nouveau(
         affichage: winit::event_loop::OwnedDisplayHandle,
         fenetre: Arc<Window>,
@@ -54,7 +72,15 @@ impl Gpu {
             ..Default::default()
         }))
         .context("ouverture de la carte graphique")?;
-        Ok(Self { instance: Arc::new(instance), adapter: Arc::new(adapter), device, queue })
+        // Une image manquée vaut mieux qu'une diffusion arrêtée.
+        device.on_uncaptured_error(Arc::new(|erreur| log::error!("carte graphique : {erreur}")));
+        Ok(Self {
+            instance: Arc::new(instance),
+            adapter: Arc::new(adapter),
+            device,
+            queue,
+            envois: Arc::default(),
+        })
     }
 
     pub fn nom_carte(&self) -> String {
@@ -97,7 +123,7 @@ impl Sortie {
         } else {
             wgpu::PresentMode::AutoNoVsync
         };
-        surface.configure(&gpu.device, &config);
+        gpu.configurer(&surface, &config);
         Ok(Self { surface, config })
     }
 
@@ -107,7 +133,7 @@ impl Sortie {
         }
         self.config.width = largeur;
         self.config.height = hauteur;
-        self.surface.configure(&gpu.device, &self.config);
+        gpu.configurer(&self.surface, &self.config);
     }
 
     /// Image à remplir, ou `None` si la fenêtre n'est pas affichable pour l'instant.
@@ -115,11 +141,11 @@ impl Sortie {
         use wgpu::CurrentSurfaceTexture as Etat;
         match self.surface.get_current_texture() {
             Etat::Success(image) | Etat::Suboptimal(image) => Some(image),
-            Etat::Outdated | Etat::Lost => {
-                self.surface.configure(&gpu.device, &self.config);
+            Etat::Outdated | Etat::Lost | Etat::Validation => {
+                gpu.configurer(&self.surface, &self.config);
                 None
             }
-            Etat::Timeout | Etat::Occluded | Etat::Validation => None,
+            Etat::Timeout | Etat::Occluded => None,
         }
     }
 }

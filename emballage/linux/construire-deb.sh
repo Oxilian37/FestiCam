@@ -22,7 +22,9 @@ printf 'Source: festicam\n\nPackage: festicam\nArchitecture: any\n' > "$racine/t
 liees=$(cd "$racine/travail" && dpkg-shlibdeps -O "$paquet/usr/bin/festicam" 2>/dev/null \
   | sed -n 's/^shlibs:Depends=//p')
 # Bibliothèques chargées à l'exécution, invisibles pour dpkg-shlibdeps.
-chargees="ffmpeg, libvulkan1, libegl1, libgl1-mesa-dri, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1"
+chargees="ffmpeg, libvulkan1, libegl1, libgl1-mesa-dri, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1"
+# Fenêtres « Ouvrir » et « Enregistrer » : celles du bureau, ou zenity s'il n'en propose pas.
+chargees="$chargees, zenity | xdg-desktop-portal-backend"
 
 mkdir -p "$paquet/DEBIAN" dist
 cat > "$paquet/DEBIAN/control" <<CONTROLE

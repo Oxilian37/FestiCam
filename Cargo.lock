@@ -1038,6 +1038,7 @@ dependencies = [
  "wgpu",
  "winit",
  "winresource",
+ "x11-dl",
 ]
 
 [[package]]

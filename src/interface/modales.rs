@@ -121,7 +121,7 @@ fn cadre(
         .fill(style::CADRE)
         .stroke(egui::Stroke::new(1.0, style::TRAIT))
         .corner_radius(8);
-    egui::Modal::new(egui::Id::unique("modale")).frame(fond).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique(("modale", titre))).frame(fond).show(ctx, |ui| {
         ui.set_width(largeur);
         ui.spacing_mut().item_spacing.y = 0.0;
         let bande = |hauteur| egui::Frame::new().inner_margin(egui::Margin::symmetric(12, hauteur));
@@ -145,7 +145,8 @@ fn cadre(
         });
         trait_(ui);
         bande(9).show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let place = vec2(ui.available_width(), 24.0);
+            ui.allocate_ui_with_layout(place, Layout::right_to_left(Align::Center), |ui| {
                 for (rang, texte) in boutons.iter().enumerate().rev() {
                     let principal = rang + 1 == boutons.len();
                     let bouton = if principal {
