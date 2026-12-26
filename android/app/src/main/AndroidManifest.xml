@@ -14,7 +14,7 @@
         android:theme="@style/Theme.FestiCam">
         <activity
             android:name=".ActivitePrincipale"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale"
+            android:configChanges="mcc|mnc|touchscreen|orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
