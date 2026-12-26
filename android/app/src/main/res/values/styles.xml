@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fond">#FF16181D</color>
+    <color name="panneau">#CC16181D</color>
+    <color name="texte">#FFF3F4F6</color>
+    <color name="accent">#FFFF9A3D</color>
+    <color name="direct">#FFE5484D</color>
+    <color name="discret">#FF9AA0AA</color>
+
+    <style name="Theme.FestiCam" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/fond</item>
+        <item name="android:colorPrimaryDark">@color/fond</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/fond</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/fond</item>
+    </style>
+</resources>

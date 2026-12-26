@@ -1,0 +1,289 @@
+//! Programme d'essai : montre en direct chaque téléphone branché.
+//!
+//! `--compte-rendu FICHIER [--secondes N] [--telephones N]` fait le même essai sans fenêtre, écrit
+//! un résumé en JSON et une capture PNG par téléphone, et échoue si un téléphone n'a rien envoyé.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use festicam_telephones::{Flux, Image, Options, Situation, Telephone, Telephones};
+
+fn main() -> ExitCode {
+    env_logger::init_from_env(
+        env_logger::Env::default()
+            .default_filter_or("festicam_telephones=info,essai_telephones=info"),
+    );
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let valeur = |nom: &str| {
+        arguments.iter().position(|a| a == nom).and_then(|i| arguments.get(i + 1)).cloned()
+    };
+    let nombre = |nom: &str, defaut| valeur(nom).and_then(|v| v.parse().ok()).unwrap_or(defaut);
+    if let Some(fichier) = valeur("--compte-rendu") {
+        let duree = Duration::from_secs(nombre("--secondes", 20));
+        return essayer(&PathBuf::from(fichier), duree, nombre("--telephones", 1) as usize);
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("FestiCam, essai des téléphones")
+            .with_inner_size([960.0, 640.0]),
+        ..Default::default()
+    };
+    let resultat = eframe::run_native(
+        "festicam-essai-telephones",
+        options,
+        Box::new(|creation| Ok(Box::new(Fenetre::nouvelle(&creation.egui_ctx)))),
+    );
+    if let Err(erreur) = resultat {
+        log::error!("{erreur}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn conseil(telephone: &Telephone) -> &'static str {
+    match telephone.situation {
+        Situation::NonAutorise => {
+            "Regardez l'écran du téléphone et touchez « Autoriser » à la question sur le débogage USB."
+        }
+        Situation::AccesRefuse => {
+            "Linux bloque l'accès à ce téléphone. Débranchez-le puis rebranchez-le ; si rien ne \
+             change, redémarrez l'ordinateur."
+        }
+        Situation::HorsLigne => "Le téléphone ne répond pas. Débranchez-le puis rebranchez-le.",
+        Situation::ApplicationFermee => "Ouvrez FestiCam Caméra sur le téléphone.",
+        Situation::Occupe => "Un autre programme utilise déjà ce téléphone.",
+        Situation::Incompatible => "Installez la dernière version de FestiCam Caméra.",
+        Situation::Relie => match telephone.etat.as_ref().and_then(|e| e.erreur.as_deref()) {
+            Some("permission") => "Autorisez l'appareil photo sur le téléphone.",
+            Some("occupee") => "Une autre application du téléphone utilise l'appareil photo.",
+            Some("absente") => "Aucun appareil photo trouvé sur ce téléphone.",
+            Some(_) => "L'appareil photo du téléphone ne répond pas.",
+            None => "Relié, en attente de l'image…",
+        },
+    }
+}
+
+/// Images par seconde, recalculées chaque seconde.
+struct Cadence {
+    depuis: Instant,
+    premier: u64,
+    valeur: f32,
+}
+
+impl Cadence {
+    fn nouvelle() -> Self {
+        Self { depuis: Instant::now(), premier: 0, valeur: 0.0 }
+    }
+
+    fn compter(&mut self, numero: u64) -> f32 {
+        let ecoule = self.depuis.elapsed().as_secs_f32();
+        if ecoule >= 1.0 {
+            self.valeur = numero.saturating_sub(self.premier) as f32 / ecoule;
+            self.premier = numero;
+            self.depuis = Instant::now();
+        }
+        self.valeur
+    }
+}
+
+struct Vue {
+    flux: Flux,
+    texture: Option<(u64, egui::TextureHandle)>,
+    cadence: Cadence,
+}
+
+struct Fenetre {
+    telephones: Telephones,
+    vues: BTreeMap<String, Vue>,
+}
+
+impl Fenetre {
+    fn nouvelle(contexte: &egui::Context) -> Self {
+        let contexte = contexte.clone();
+        let reveil = Arc::new(move || contexte.request_repaint());
+        // La fenêtre relit la liste à chaque dessin : les événements ne lui servent pas.
+        let (telephones, _) =
+            Telephones::demarrer(Options { reveil: Some(reveil), ..Default::default() });
+        Self { telephones, vues: BTreeMap::new() }
+    }
+
+    fn montrer(&mut self, ui: &mut egui::Ui, telephone: &Telephone) {
+        let vue = self.vues.entry(telephone.id.clone()).or_insert_with(|| Vue {
+            flux: self.telephones.ouvrir(&telephone.id),
+            texture: None,
+            cadence: Cadence::nouvelle(),
+        });
+        ui.heading(&telephone.nom);
+        let Some(image) = vue.flux.image() else {
+            vue.texture = None;
+            ui.label(conseil(telephone));
+            return;
+        };
+        if vue.texture.as_ref().is_none_or(|(numero, _)| *numero != image.numero) {
+            let taille = [image.pixels.largeur as usize, image.pixels.hauteur as usize];
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(taille, &image.pixels.rvba);
+            match &mut vue.texture {
+                Some((numero, texture)) => {
+                    texture.set(pixels, egui::TextureOptions::LINEAR);
+                    *numero = image.numero;
+                }
+                None => {
+                    let texture =
+                        ui.ctx().load_texture(&telephone.id, pixels, egui::TextureOptions::LINEAR);
+                    vue.texture = Some((image.numero, texture));
+                }
+            }
+        }
+        ui.label(resume(telephone, &image, vue.cadence.compter(image.numero)));
+        if let Some((_, texture)) = &vue.texture {
+            ui.add(egui::Image::new(texture).max_size(ui.available_size()).shrink_to_fit());
+        }
+    }
+}
+
+fn resume(telephone: &Telephone, image: &Image, cadence: f32) -> String {
+    let mut texte = format!(
+        "{} × {}, {cadence:.0} images par seconde",
+        image.pixels.largeur, image.pixels.hauteur
+    );
+    if let Some(retard) = image.retard {
+        texte += &format!(", retard {} ms", retard.as_millis());
+    }
+    let video = telephone.etat.as_ref().and_then(|e| e.video.as_ref());
+    if let Some(video) = video {
+        texte += &format!(", {}", video.codec);
+        if video.reduite {
+            texte += ", qualité réduite par le téléphone";
+        }
+    }
+    if let Some(presentation) = &telephone.presentation {
+        texte += &format!(
+            "\n{} {}, Android niveau {}, application {}",
+            presentation.fabricant,
+            presentation.modele,
+            presentation.android,
+            presentation.application
+        );
+    }
+    texte
+}
+
+impl eframe::App for Fenetre {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let telephones = self.telephones.liste();
+        self.vues.retain(|id, _| telephones.iter().any(|t| t.id == *id));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(probleme) = self.telephones.probleme() {
+                ui.heading("Impossible de chercher les téléphones");
+                ui.label(probleme);
+                return;
+            }
+            if telephones.is_empty() {
+                ui.heading("Aucun téléphone");
+                ui.label("1. Activez le débogage USB sur le téléphone.");
+                ui.label("2. Branchez-le à cet ordinateur avec un câble USB.");
+                ui.label("3. Ouvrez FestiCam Caméra sur le téléphone.");
+                return;
+            }
+            ui.columns(telephones.len(), |colonnes| {
+                for (colonne, telephone) in colonnes.iter_mut().zip(&telephones) {
+                    self.montrer(colonne, telephone);
+                }
+            });
+        });
+        // Les images et les branchements réveillent la fenêtre ; ceci ne rafraîchit que la cadence.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+struct Mesure {
+    flux: Flux,
+    images: u64,
+    premiere: Option<Instant>,
+    derniere: Option<Arc<Image>>,
+}
+
+/// Essai sans fenêtre, pour les vérifications automatiques.
+fn essayer(fichier: &Path, duree: Duration, attendus: usize) -> ExitCode {
+    let (telephones, evenements) = Telephones::demarrer(Options::default());
+    let debut = Instant::now();
+    let mut mesures: BTreeMap<String, Mesure> = BTreeMap::new();
+    let mut journal = Vec::new();
+    while debut.elapsed() < duree {
+        std::thread::sleep(Duration::from_millis(5));
+        for evenement in evenements.try_iter() {
+            log::info!("{evenement:?}");
+            journal.push(format!("{:.1} s : {evenement:?}", debut.elapsed().as_secs_f32()));
+        }
+        for telephone in telephones.liste() {
+            if telephone.situation != Situation::Relie {
+                continue;
+            }
+            let mesure = mesures.entry(telephone.id.clone()).or_insert_with(|| Mesure {
+                flux: telephones.ouvrir(&telephone.id),
+                images: 0,
+                premiere: None,
+                derniere: None,
+            });
+            if let Some(image) = mesure.flux.image()
+                && mesure.derniere.as_ref().is_none_or(|d| d.numero != image.numero)
+            {
+                mesure.images += 1;
+                mesure.premiere.get_or_insert_with(Instant::now);
+                mesure.derniere = Some(image);
+            }
+        }
+    }
+
+    let liste = telephones.liste();
+    let mut resumes = Vec::new();
+    for (rang, (id, mesure)) in mesures.iter().enumerate() {
+        let Some(image) = &mesure.derniere else { continue };
+        let capture = fichier.with_extension(format!("{}.png", rang + 1));
+        if let Err(erreur) = enregistrer(&capture, image) {
+            log::error!("{} : {erreur}", capture.display());
+        }
+        let ecoule = mesure.premiere.map_or(0.0, |p| p.elapsed().as_secs_f32());
+        resumes.push(serde_json::json!({
+            "id": id,
+            "images": mesure.images,
+            "images_par_seconde": mesure.images as f32 / ecoule.max(0.001),
+            "largeur": image.pixels.largeur,
+            "hauteur": image.pixels.hauteur,
+            "retard_ms": image.retard.map(|r| r.as_millis() as u64),
+            "telephone": liste.iter().find(|t| t.id == *id).map(|t| serde_json::json!({
+                "nom": t.nom, "presentation": t.presentation, "etat": t.etat,
+            })),
+            "capture": capture,
+        }));
+    }
+    let reussi = resumes.len() >= attendus;
+    let rapport = serde_json::json!({
+        "reussi": reussi,
+        "probleme": telephones.probleme(),
+        "telephones": resumes,
+        "journal": journal,
+    });
+    let texte = serde_json::to_string_pretty(&rapport).unwrap();
+    println!("{texte}");
+    if let Err(erreur) = std::fs::write(fichier, texte) {
+        log::error!("{} : {erreur}", fichier.display());
+        return ExitCode::FAILURE;
+    }
+    if reussi { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn enregistrer(chemin: &Path, image: &Image) -> Result<(), Box<dyn std::error::Error>> {
+    let fichier = std::io::BufWriter::new(std::fs::File::create(chemin)?);
+    let mut png = png::Encoder::new(fichier, image.pixels.largeur, image.pixels.hauteur);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header()?.write_image_data(&image.pixels.rvba)?;
+    Ok(())
+}

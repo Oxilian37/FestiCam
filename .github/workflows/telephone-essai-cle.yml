@@ -1,0 +1,31 @@
+name: Essai du bloc PowerShell (temporaire)
+on:
+  push:
+    branches: ["cursor/festicam-camera-android-e999"]
+    paths: [".github/workflows/telephone-essai-cle.yml", "android/CLE-DE-SIGNATURE.md"]
+permissions:
+  contents: read
+jobs:
+  cle:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - name: Exécuter le bloc du guide avec Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $guide = Get-Content android\CLE-DE-SIGNATURE.md -Raw -Encoding UTF8
+          $bloc = [regex]::Match($guide, '(?s)```powershell\r?\n(.*?)```').Groups[1].Value
+          Invoke-Expression $bloc
+          if ((Get-Clipboard) -ne (Get-Content $fichier)) { throw "presse-papiers" }
+          Copy-Item $fichier $env:RUNNER_TEMP\cle.txt
+      - name: Signer un APK avec cette clé
+        shell: bash
+        run: |
+          export ANDROID_HOME=$(cygpath "$ANDROID_HOME")
+          touch "$RUNNER_TEMP/env"
+          CLE_ANDROID=$(cat "$RUNNER_TEMP/cle.txt") GITHUB_ENV="$RUNNER_TEMP/env" android/preparer-cle.sh
+          set -a; . "$RUNNER_TEMP/env"; set +a
+          echo "alias : $CLE_ANDROID_ALIAS"
+          cd android && ./gradlew --console=plain assembleRelease
+          java -jar "$(ls -d "$ANDROID_HOME"/build-tools/*/lib/apksigner.jar | tail -1)" verify --verbose --print-certs --min-sdk-version 21 app/build/outputs/apk/release/app-release.apk

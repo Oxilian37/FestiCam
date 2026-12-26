@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="application">FestiCam Caméra</string>
+    <string name="attente">Prêt. Branchez le câble USB et ouvrez FestiCam sur l’ordinateur.</string>
+    <string name="connecte">Relié à l’ordinateur.</string>
+    <string name="en_direct">En direct, %1$d × %2$d</string>
+    <string name="en_direct_reduit">En direct, %1$d × %2$d (qualité réduite pour ce téléphone)</string>
+    <string name="debogage_inactif">Le débogage USB est désactivé : l’ordinateur ne peut pas voir ce téléphone.</string>
+    <string name="ouvrir_reglages">Ouvrir les réglages</string>
+    <string name="permission_refusee">FestiCam Caméra a besoin de l’appareil photo.</string>
+    <string name="autoriser">Autoriser</string>
+    <string name="camera_occupee">L’appareil photo est utilisé par une autre application.</string>
+    <string name="camera_absente">Aucun appareil photo trouvé sur ce téléphone.</string>
+    <string name="camera_panne">L’appareil photo ne répond pas. Nouvel essai en cours.</string>
+</resources>

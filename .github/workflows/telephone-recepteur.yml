@@ -1,0 +1,199 @@
+name: Réception des téléphones
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["android/**", "telephones/**", ".github/workflows/telephone-*.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    working-directory: telephones
+
+jobs:
+  windows:
+    name: Windows (programme d'essai)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: telephones
+      - name: Compiler et tester
+        shell: pwsh
+        run: |
+          cargo build --release --locked --example essai-telephones
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked --lib --tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Construire l'installateur
+        shell: pwsh
+        run: |
+          emballage\windows\recuperer-adb.ps1 dist\windows
+          Copy-Item target\release\examples\essai-telephones.exe dist\windows\
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" emballage\windows\essai.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Installer, chercher un téléphone, désinstaller
+        shell: pwsh
+        run: |
+          $installation = Start-Process dist\FestiCam-Essai-Telephones.exe -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$env:RUNNER_TEMP\installation.log"
+          if ($installation.ExitCode) { Get-Content "$env:RUNNER_TEMP\installation.log"; throw "installation : code $($installation.ExitCode)" }
+          $dossier = "$env:LOCALAPPDATA\Programs\FestiCam Essai Telephones"
+          Get-ChildItem $dossier -Recurse | Format-Table Name, Length
+
+          # PATH réduit à Windows et sans SDK Android : seul l'adb livré peut servir.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:ANDROID_HOME, Env:ANDROID_SDK_ROOT -ErrorAction SilentlyContinue
+          $rapport = "$env:RUNNER_TEMP\windows.json"
+          $essai = Start-Process "$dossier\essai-telephones.exe" -PassThru -Wait -ArgumentList "--compte-rendu", $rapport, "--secondes", "8", "--telephones", "0"
+          Get-Content $rapport
+          if ($essai.ExitCode) { throw "essai : code $($essai.ExitCode)" }
+          if ((Get-Content $rapport | ConvertFrom-Json).probleme) { throw "adb ne fonctionne pas" }
+          Start-Sleep 2
+          if (Get-Process adb -ErrorAction SilentlyContinue) { throw "adb est resté en marche" }
+
+          $fenetre = Start-Process "$dossier\essai-telephones.exe" -PassThru
+          Start-Sleep 6
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $cadre = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $capture = New-Object System.Drawing.Bitmap $cadre.Width, $cadre.Height
+          [System.Drawing.Graphics]::FromImage($capture).CopyFromScreen($cadre.Location, [System.Drawing.Point]::Empty, $cadre.Size)
+          $capture.Save("$env:RUNNER_TEMP\fenetre-windows.png")
+          # Fermeture brutale : adb reste en marche, la désinstallation doit s'en charger.
+          if (-not $fenetre.HasExited) { $fenetre.Kill() }
+
+          $desinstallation = Start-Process "$dossier\unins000.exe" -PassThru -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          if ($desinstallation.ExitCode) { throw "désinstallation : code $($desinstallation.ExitCode)" }
+          Start-Sleep 3
+          if (Test-Path "$dossier\adb.exe") { throw "adb.exe n'a pas été désinstallé" }
+      - name: Déposer l'installateur
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Essai-Windows
+          path: telephones/dist/FestiCam-Essai-Telephones.exe
+          archive: false
+          if-no-files-found: error
+      - name: Déposer le compte rendu
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-telephones-windows
+          path: |
+            ${{ runner.temp }}/windows.json
+            ${{ runner.temp }}/fenetre-windows.png
+            ${{ runner.temp }}/installation.log
+
+  linux:
+    name: Linux (programme d'essai)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer les outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon-dev dpkg-dev xvfb
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: telephones
+      - name: Style et analyse
+        run: cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Compiler et tester
+        run: cargo build --release --locked --example essai-telephones && cargo test --release --locked --lib --tests
+      - name: Construire et installer le paquet
+        run: |
+          emballage/linux/construire-deb.sh
+          sudo apt-get install -y ./dist/*.deb
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT PATH=/usr/bin:/bin \
+            festicam-essai-telephones --compte-rendu "$RUNNER_TEMP/linux.json" --secondes 5 --telephones 0
+          grep -q '"probleme": null' "$RUNNER_TEMP/linux.json"
+      - name: Déposer le paquet
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Essai-Linux
+          path: telephones/dist/*.deb
+          archive: false
+          if-no-files-found: error
+      - name: Transmettre le programme aux émulateurs
+        uses: actions/upload-artifact@v7
+        with:
+          name: programme-essai
+          path: telephones/target/release/examples/essai-telephones
+          retention-days: 1
+
+  emulateurs:
+    name: Android ${{ matrix.nom }}
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nom: "5.0", images: "21;default;x86" }
+          - { nom: "9", images: "28;default;x86_64" }
+          - { nom: "16", images: "36;default;x86_64", camera: virtualscene }
+          - { nom: "5.0 et 9 ensemble", images: "21;default;x86 28;default;x86_64" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/download-artifact@v8
+        with:
+          name: programme-essai
+          path: programme
+      - name: Donner accès à l'accélération
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get install -y -qq libxkbcommon0
+      - name: Compiler l'APK
+        working-directory: android
+        run: ./gradlew --console=plain assembleRelease
+      - name: Essayer
+        env:
+          CAMERA_ARRIERE: ${{ matrix.camera || 'emulated' }}
+          IMAGES: ${{ matrix.images }}
+        run: |
+          chmod +x ../programme/essai-telephones
+          outils/essai-emulateurs.sh ../android/app/build/outputs/apk/release/app-release.apk \
+            ../programme/essai-telephones "$RUNNER_TEMP/rapport" $IMAGES
+      - name: Déposer le compte rendu
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulateurs ${{ matrix.nom }}
+          path: ${{ runner.temp }}/rapport
+
+  macos:
+    name: macOS (compilation seule)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: telephones
+      - name: Vérifier la compilation
+        run: cargo check --locked --all-targets

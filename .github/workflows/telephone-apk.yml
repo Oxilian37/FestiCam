@@ -1,0 +1,49 @@
+name: Application Android
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: APK FestiCam Caméra
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Préparer la clé de signature
+        env:
+          CLE_ANDROID: ${{ secrets.CLE_ANDROID }}
+        run: android/preparer-cle.sh
+
+      - name: Compiler et analyser
+        env:
+          NUMERO_COMPILATION: ${{ github.run_number }}
+        run: cd android && ./gradlew --console=plain assembleRelease lintRelease
+
+      - name: Vérifier la signature
+        run: |
+          mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/FestiCam-Camera.apk
+          android/verifier-signature.sh dist/FestiCam-Camera.apk
+
+      - name: Déposer l'APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Camera
+          path: dist/FestiCam-Camera.apk
+          archive: false
+          if-no-files-found: error
