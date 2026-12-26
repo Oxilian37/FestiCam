@@ -256,7 +256,10 @@ impl Interface {
         self.selection = None;
         self.zoom = None;
         self.modale = None;
-        self.messages.retain(|m| m.element.is_none());
+        // Ceux de la diffusion en cours restent, les autres parlaient du modèle qu'on quitte.
+        let diffusion = self.antenne.is_some();
+        self.messages
+            .retain(|m| diffusion && m.element.is_none() && !m.texte.contains("ne s’ouvre pas"));
         self.envoyer(Commande::Pause);
         self.envoyer(Commande::AllerA(0, 0.0));
     }

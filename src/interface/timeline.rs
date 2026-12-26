@@ -378,6 +378,10 @@ impl Interface {
         if self.verrouille() {
             return;
         }
+        if reponse.clicked() {
+            // Suppr viserait sinon un élément choisi plus tôt, loin de ce menu.
+            self.selection = None;
+        }
         egui::Popup::menu(&reponse)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {

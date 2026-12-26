@@ -29,13 +29,12 @@ pub fn suivre_branchements(boucle: &ActiveEventLoop) {
     match x11_dl::xrandr::Xrandr::open() {
         Ok(xrandr) => {
             let (mut evenement, mut erreur) = (0, 0);
+            // Xlib garde des pointeurs vers la bibliothèque, que x11-dl ne ferme jamais.
             // SAFETY : l'affichage appartient à la boucle de winit, encore ouverte, et l'appel a
             // lieu dans son fil.
             unsafe {
                 (xrandr.XRRQueryExtension)(affichage.as_ptr().cast(), &mut evenement, &mut erreur);
             }
-            // Xlib garde des pointeurs vers la bibliothèque : elle doit rester chargée.
-            std::mem::forget(xrandr);
         }
         Err(erreur) => log::warn!("libXrandr absente, branchements non suivis : {erreur}"),
     }

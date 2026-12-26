@@ -76,12 +76,15 @@ jobs:
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $rapport = "$env:RUNNER_TEMP\verification.json"
           $application = Start-Process "$dossier\festicam.exe" -PassThru -ArgumentList "--verifier", $rapport -RedirectStandardError "$env:RUNNER_TEMP\festicam.log"
-          Start-Sleep 4
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $cadre = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $capture = New-Object System.Drawing.Bitmap $cadre.Width, $cadre.Height
-          [System.Drawing.Graphics]::FromImage($capture).CopyFromScreen($cadre.Location, [System.Drawing.Point]::Empty, $cadre.Size)
-          $capture.Save("$env:RUNNER_TEMP\capture-windows.png")
+          # L'éditeur d'abord, puis la diffusion, qui commence après 7 secondes.
+          foreach ($vue in @{ nom = "editeur"; attente = 4 }, @{ nom = "projecteur"; attente = 8 }) {
+            Start-Sleep $vue.attente
+            $capture = New-Object System.Drawing.Bitmap $cadre.Width, $cadre.Height
+            [System.Drawing.Graphics]::FromImage($capture).CopyFromScreen($cadre.Location, [System.Drawing.Point]::Empty, $cadre.Size)
+            $capture.Save("$env:RUNNER_TEMP\windows-$($vue.nom).png")
+          }
           if (-not $application.WaitForExit(90000)) { $application.Kill(); throw "FestiCam ne répond pas" }
           Get-Content "$env:RUNNER_TEMP\festicam.log"
           if (Test-Path $rapport) { Get-Content $rapport }
@@ -104,7 +107,7 @@ jobs:
         with:
           name: verification-windows
           path: |
-            ${{ runner.temp }}/capture-windows.png
+            ${{ runner.temp }}/windows-*.png
             ${{ runner.temp }}/verification.json
             ${{ runner.temp }}/festicam.log
             ${{ runner.temp }}/installation.log
@@ -119,7 +122,7 @@ jobs:
       - name: Installer les outils
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libgtk-3-dev libasound2-dev libxkbcommon-dev pkg-config dpkg-dev ffmpeg
+          sudo apt-get install -y -qq libxkbcommon-dev pkg-config dpkg-dev ffmpeg
           rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Style et analyse
