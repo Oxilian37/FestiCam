@@ -1,0 +1,13 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: FestiCam
+Source: https://github.com/Oxilian37/FestiCam
+
+Files: *
+Copyright: 2026 Jautrou Lilian
+License: proprietary
+ Tous droits réservés.
+
+Files: Inter-Regular.ttf Inter-SemiBold.ttf
+Copyright: 2016 The Inter Project Authors (https://github.com/rsms/inter)
+License: OFL-1.1
+ Voir /usr/share/doc/festicam/LICENCE-Inter.txt.
