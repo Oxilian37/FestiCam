@@ -1,6 +1,6 @@
 [package]
 name = "festicam"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 description = "Compose des modèles (caméras, images, vidéos, dossiers) et les diffuse en direct sur un vidéoprojecteur"
@@ -25,6 +25,7 @@ anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
 festicam-telephones = { path = "telephones" }
+ureq = "3.6.1"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = { version = "0.18", default-features = false }

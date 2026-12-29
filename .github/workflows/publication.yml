@@ -1,0 +1,162 @@
+name: Publication
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publication-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  version:
+    name: Version à publier
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.lire.outputs.version }}
+      publier: ${{ steps.lire.outputs.publier }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Lire la version
+        id: lire
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "publier=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            avant=$(git show HEAD^:Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
+          else
+            avant=""
+          fi
+          if [ -n "$version" ] && [ "$version" != "$avant" ]; then
+            echo "publier=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publier=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    name: Windows (installateur .exe)
+    needs: version
+    if: needs.version.outputs.publier == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      FFMPEG_VERSION: "8.1.2"
+      FFMPEG_SHA256: e25b682664025d49034c981afb4bae36238a40f29a3cc1c713ad9a8b5b3528f6
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compiler
+        run: cargo build --release --locked
+      - name: Récupérer FFmpeg
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
+          curl.exe -fsSL --retry 5 -o ffmpeg.7z "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$archive.7z"
+          if ((Get-FileHash ffmpeg.7z -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw "FFmpeg : empreinte inattendue" }
+          7z x ffmpeg.7z -y -bso0
+          New-Item -ItemType Directory -Force dist\windows\licences | Out-Null
+          Copy-Item "$archive\bin\ffmpeg.exe", "$archive\bin\ffprobe.exe" dist\windows\
+          Copy-Item "$archive\LICENSE" dist\windows\licences\FFmpeg-GPLv3.txt
+          Copy-Item "$archive\README.txt" dist\windows\licences\FFmpeg-LISEZMOI.txt
+          Copy-Item assets\polices\LICENCE-Inter.txt dist\windows\licences\
+          Copy-Item target\release\festicam.exe dist\windows\
+          telephones\emballage\windows\recuperer-adb.ps1 dist\windows
+          bash emballage/recuperer-apk.sh dist\windows\FestiCam-Camera.apk
+      - name: Construire l'installateur
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" emballage\windows\festicam.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Déposer l'installateur
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Windows
+          path: dist/FestiCam-Installateur.exe
+          archive: false
+          if-no-files-found: error
+
+  linux:
+    name: Linux (paquet .deb)
+    needs: version
+    if: needs.version.outputs.publier == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer les outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon-dev pkg-config dpkg-dev ffmpeg g++ nasm cmake
+      - name: Installer Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compiler
+        run: cargo build --release --locked
+      - name: Récupérer l'application du téléphone
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: emballage/recuperer-apk.sh dist/FestiCam-Camera.apk
+      - name: Construire le paquet
+        run: emballage/linux/construire-deb.sh
+      - name: Déposer le paquet
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Linux
+          path: dist/*.deb
+          archive: false
+          if-no-files-found: error
+
+  publier:
+    name: Publier la release
+    needs: [version, windows, linux]
+    if: needs.version.outputs.publier == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: FestiCam-Windows
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: FestiCam-Linux
+          path: dist
+      - name: Créer la publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          test -f dist/FestiCam-Installateur.exe
+          deb=$(find dist -name 'festicam_*_amd64.deb' | head -1)
+          test -n "$deb"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "La publication v$VERSION existe déjà."
+            exit 1
+          fi
+          gh release create "v$VERSION" \
+            --title "FestiCam $VERSION" \
+            --notes "Installateur Windows : FestiCam-Installateur.exe
+Paquet Linux : $(basename "$deb")" \
+            dist/FestiCam-Installateur.exe \
+            "$deb"

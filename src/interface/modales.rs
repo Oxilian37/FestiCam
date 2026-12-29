@@ -630,7 +630,9 @@ impl Interface {
                 self.continuer(suite);
             }
             Reponse::Bouton(2) => self.enregistrer(Some(suite)),
-            _ => {}
+            _ => {
+                self.installateur_mise_a_jour = None;
+            }
         }
         None
     }
@@ -1486,48 +1488,31 @@ impl Interface {
 
     fn mise_a_jour(&mut self, ctx: &egui::Context) -> Option<Modale> {
         let etat = self.mise_a_jour.clone();
+        let mut agir = false;
+        let action = match &etat {
+            crate::mise_a_jour::Etat::Disponible { .. } => Some("Télécharger"),
+            crate::mise_a_jour::Etat::Prete { .. } => Some("Redémarrer pour installer"),
+            crate::mise_a_jour::Etat::AJour | crate::mise_a_jour::Etat::Indisponible => {
+                Some("Vérifier")
+            }
+            crate::mise_a_jour::Etat::Telechargement { .. } => None,
+        };
         let reponse = cadre(ctx, "Mise à jour", 520.0, &["Fermer"], true, |ui| {
-            aide(
-                ui,
-                "Le bouton reste dans l’en-tête. Voici ses états. Le dépôt public viendra plus tard.",
-            );
-            rangee_etats_maj(
-                ui,
-                |ui| carte_etat_maj(ui, "À jour", "Mise à jour", "FestiCam est à jour.", false),
-                |ui| {
-                    carte_etat_maj(
-                        ui,
-                        "Disponible",
-                        "Mise à jour disponible",
-                        "Version 1.4 prête à installer.",
-                        matches!(etat, crate::mise_a_jour::Etat::Disponible { .. }),
-                    );
-                },
-            );
-            rangee_etats_maj(
-                ui,
-                |ui| {
-                    carte_etat_maj(
-                        ui,
-                        "Téléchargement",
-                        "Téléchargement… 62 %",
-                        "",
-                        matches!(etat, crate::mise_a_jour::Etat::Telechargement { .. }),
-                    );
-                },
-                |ui| {
-                    carte_etat_maj(
-                        ui,
-                        "Prête",
-                        "Redémarrer pour installer",
-                        "",
-                        matches!(etat, crate::mise_a_jour::Etat::Prete),
-                    );
-                },
-            );
-            ui.add_space(8.0);
+            aide(ui, "FestiCam vérifie les publications du dépôt public.");
             ui.label(etat.detail());
+            if let crate::mise_a_jour::Etat::Telechargement { pourcent } = etat {
+                ui.add(egui::ProgressBar::new(f32::from(pourcent) / 100.0).show_percentage());
+            }
+            if let Some(action) = action
+                && ui.add(style::bouton_principal(action)).clicked()
+            {
+                agir = true;
+            }
         });
+        if agir {
+            self.agir_mise_a_jour();
+            return Some(Modale::MiseAJour);
+        }
         matches!(reponse, Reponse::Rien).then_some(Modale::MiseAJour)
     }
 
@@ -1648,50 +1633,6 @@ fn date_fichier(chemin: &Path) -> String {
         1 => "modifié hier".into(),
         jours => format!("modifié il y a {jours} jours"),
     }
-}
-
-/// Deux cartes d'état côte à côte, dans une rangée bornée.
-/// `ui.columns` étend chaque colonne jusqu'au bas de la zone parente.
-fn rangee_etats_maj(ui: &mut Ui, gauche: impl FnOnce(&mut Ui), droite: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        let espace = ui.spacing().item_spacing.x;
-        let largeur = ((ui.available_width() - espace) / 2.0).max(1.0);
-        ui.allocate_ui_with_layout(
-            vec2(largeur, 120.0),
-            Layout::top_down_justified(Align::Min),
-            |ui| {
-                ui.set_min_width(largeur);
-                ui.set_max_width(largeur);
-                gauche(ui);
-            },
-        );
-        ui.allocate_ui_with_layout(
-            vec2(largeur, 120.0),
-            Layout::top_down_justified(Align::Min),
-            |ui| {
-                ui.set_min_width(largeur);
-                ui.set_max_width(largeur);
-                droite(ui);
-            },
-        );
-    });
-}
-
-fn carte_etat_maj(ui: &mut Ui, titre: &str, bouton: &str, detail: &str, actif: bool) {
-    egui::Frame::new()
-        .fill(style::RELIEF)
-        .stroke(egui::Stroke::new(1.0, if actif { style::ACCENT } else { style::TRAIT }))
-        .corner_radius(0)
-        .inner_margin(10)
-        .show(ui, |ui| {
-            ui.label(style::discret(titre));
-            let bouton =
-                if actif { style::bouton_principal(bouton) } else { egui::Button::new(bouton) };
-            ui.add(bouton);
-            if !detail.is_empty() {
-                ui.label(style::discret(detail));
-            }
-        });
 }
 
 fn champs_camera(ui: &mut Ui, id: &str, identite: &str, nom: &mut String) {
