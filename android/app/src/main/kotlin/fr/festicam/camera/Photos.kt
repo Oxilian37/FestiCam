@@ -17,16 +17,23 @@ class Photos(private val contexte: Context) {
     fun dossierAffiche(): String = memoire.getString(AFFICHE, DEFAUT_AFFICHE) ?: DEFAUT_AFFICHE
 
     fun dossier(): File {
-        val chemin = memoire.getString(CHEMIN, null)
-        if (!chemin.isNullOrBlank()) return File(chemin)
-        return File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "FestiCam")
+        val voulu = cheminVoulu()
+        if (preparer(voulu)) return voulu
+        val repli = contexte.getExternalFilesDir("photos") ?: File(contexte.filesDir, "photos")
+        preparer(repli)
+        return repli
+    }
+
+    fun preparer() {
+        dossier()
+        ecrireCheminPourOrdinateur()
     }
 
     fun choisir(uri: Uri?) {
         if (uri == null) return
         val chemin = cheminDepuisArbre(uri) ?: return
         val fichier = File(chemin)
-        fichier.mkdirs()
+        preparer(fichier)
         memoire.edit()
             .putString(CHEMIN, fichier.absolutePath)
             .putString(AFFICHE, cheminAffiche(fichier))
@@ -36,22 +43,32 @@ class Photos(private val contexte: Context) {
 
     fun enregistrer(jpeg: ByteArray, relie: Boolean): Boolean {
         val dossier = dossier()
-        if (!dossier.exists() && !dossier.mkdirs()) {
-            val repli = contexte.getExternalFilesDir("photos") ?: return false
-            if (!repli.exists() && !repli.mkdirs()) return false
-            return ecrire(repli, jpeg, relie)
-        }
+        if (!preparer(dossier)) return false
         return ecrire(dossier, jpeg, relie)
     }
 
-    fun enAttente(): Int = dossier().listFiles { f -> f.isFile && f.name.endsWith(".jpg") }?.size ?: 0
+    fun enAttente(): Int = try {
+        dossier().listFiles { f -> f.isFile && f.name.endsWith(".jpg") }?.size ?: 0
+    } catch (_: Exception) {
+        0
+    }
 
     fun ecrireCheminPourOrdinateur() {
-        val dossier = dossier()
-        val relatif = relatifSdcard(dossier) ?: return
-        val cible = File("/sdcard/FestiCam")
-        cible.mkdirs()
-        File(cible, "dossier-photos.txt").writeText(relatif)
+        val relatif = relatifSdcard(dossier()) ?: return
+        ecrireTexte(File("/sdcard/FestiCam/dossier-photos.txt"), relatif)
+        contexte.getExternalFilesDir(null)?.let { ecrireTexte(File(it, "dossier-photos.txt"), relatif) }
+    }
+
+    private fun cheminVoulu(): File {
+        val chemin = memoire.getString(CHEMIN, null)
+        if (!chemin.isNullOrBlank()) return File(chemin)
+        return File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "FestiCam")
+    }
+
+    private fun preparer(dossier: File): Boolean = try {
+        dossier.exists() || dossier.mkdirs()
+    } catch (_: Exception) {
+        false
     }
 
     private fun ecrire(dossier: File, jpeg: ByteArray, relie: Boolean): Boolean {
@@ -65,6 +82,14 @@ class Photos(private val contexte: Context) {
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun ecrireTexte(fichier: File, texte: String) {
+        try {
+            fichier.parentFile?.mkdirs()
+            fichier.writeText(texte)
+        } catch (_: Exception) {
         }
     }
 

@@ -117,9 +117,10 @@ essai telephone --secondes 60 &
 attente=$!
 sleep 5
 for serie in "${series[@]}"; do
-  for bouton in objectif rotation miroir qualite; do
-    toucher "$serie" "resource-id=\"fr.festicam.camera:id/$bouton\""
-  done
+  # Les réglages sont des segments : Avant, 90°, Oui, puis 432p.
+  toucher "$serie" 'text="Avant"'
+  toucher "$serie" 'text="90°"'
+  toucher "$serie" 'text="Oui"'
   toucher "$serie" 'text="432p"'
 done
 wait $attente || { tail -60 "$rapport/telephone.txt"; exit 1; }

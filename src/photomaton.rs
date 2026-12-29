@@ -254,8 +254,8 @@ fn nettoyer_nom(nom: &str) -> String {
 
 /// Tire les photos du mode Photo restées sur le téléphone.
 pub fn tirer_photos(telephone: &festicam_telephones::Telephone) -> usize {
-    let dossier_tel =
-        lire_dossier_photos(&telephone.id).unwrap_or_else(|| "Pictures/FestiCam".into());
+    let dossier_tel = lire_dossier_photos(&telephone.id)
+        .unwrap_or_else(|| "Android/data/fr.festicam.camera/files/photos".into());
     let destination = dossier_photos_defaut(&telephone.nom);
     let fiche = Fiche {
         id: format!("photos-{}", telephone.id),
@@ -270,11 +270,23 @@ pub fn tirer_photos(telephone: &festicam_telephones::Telephone) -> usize {
 
 fn lire_dossier_photos(id: &str) -> Option<String> {
     let tmp = std::env::temp_dir().join(format!("festicam-dossier-photos-{id}"));
-    tirer_fichier(id, "/sdcard/FestiCam/dossier-photos.txt", &tmp).ok()?;
-    let texte = std::fs::read_to_string(&tmp).ok()?;
-    let _ = std::fs::remove_file(&tmp);
-    let dossier = texte.trim();
-    (!dossier.is_empty()).then(|| dossier.to_string())
+    for distant in [
+        "/sdcard/FestiCam/dossier-photos.txt",
+        "/sdcard/Android/data/fr.festicam.camera/files/dossier-photos.txt",
+    ] {
+        if tirer_fichier(id, distant, &tmp).is_err() {
+            continue;
+        }
+        let Ok(texte) = std::fs::read_to_string(&tmp) else {
+            continue;
+        };
+        let _ = std::fs::remove_file(&tmp);
+        let dossier = texte.trim();
+        if !dossier.is_empty() {
+            return Some(dossier.to_string());
+        }
+    }
+    None
 }
 
 pub fn canal() -> (Sender<Evenement>, Receiver<Evenement>) {

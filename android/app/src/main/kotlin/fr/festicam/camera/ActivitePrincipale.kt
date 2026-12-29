@@ -85,8 +85,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
             ),
         )
         photos = Photos(this)
-        photos.dossier().mkdirs()
-        photos.ecrireCheminPourOrdinateur()
+        photos.preparer()
         reglagesWebcam = findViewById(R.id.reglages_webcam)
         reglagesPhoto = findViewById(R.id.reglages_photo)
         dossierPhoto = findViewById(R.id.dossier_photo)
@@ -98,7 +97,6 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         findViewById<Button>(R.id.declencheur).setOnClickListener { prendrePhoto() }
         findViewById<Button>(R.id.choisir_dossier).setOnClickListener { choisirDossierPhoto() }
         findViewById<SurfaceView>(R.id.apercu).holder.addCallback(this)
-        demanderStockage()
     }
 
     override fun onStart() {
@@ -197,6 +195,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     private fun choisirMode(photo: Boolean) {
         modePhoto = photo
+        if (photo) demanderStockage()
         afficher()
     }
 
