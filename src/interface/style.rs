@@ -184,7 +184,7 @@ pub fn triangle(peintre: &egui::Painter, centre: Pos2, cote: f32, couleur: Color
 /// Repère de la tête de lecture.
 pub fn triangle_bas(peintre: &egui::Painter, centre: Pos2, couleur: Color32) {
     peintre.add(egui::Shape::convex_polygon(
-        vec![centre + vec2(-5.0, -4.0), centre + vec2(5.0, -4.0), centre + vec2(0.0, 4.0)],
+        vec![centre + vec2(-7.0, -6.0), centre + vec2(7.0, -6.0), centre + vec2(0.0, 6.0)],
         couleur,
         Stroke::NONE,
     ));

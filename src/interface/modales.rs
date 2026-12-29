@@ -8,14 +8,14 @@ use egui::{Align, ComboBox, Context, Key, Layout, Ui, vec2};
 
 use super::sources::groupe;
 use super::style::Groupe;
-use super::{Action, But, Demande, Interface, Suite, Verification, style};
+use super::{Action, But, Demande, Interface, Suite, Suppression, Verification, style};
 use crate::bibliotheque;
 use crate::clavier::Raccourci;
 use crate::dossier;
 use crate::ecrans::{self, Ecran};
 use crate::modele::{
-    Cadrage, DUREE_MAX, DUREE_MIN, DUREE_TRANSITION_MAX, DUREE_TRANSITION_MIN, Dossier, Ordre,
-    ReglageFichier, Source, Transition,
+    Cadrage, DUREE_MAX, DUREE_MIN, DUREE_TRANSITION_MAX, DUREE_TRANSITION_MIN, Dossier,
+    LectureVideo, Ordre, Source, Transition,
 };
 use crate::moteur::Commande;
 use crate::preferences::{Preferences, Touche};
@@ -63,6 +63,10 @@ pub enum Modale {
     },
     Proprietes(Box<Proprietes>),
     Parametres(Box<Parametres>),
+    ConfirmerSuppression {
+        texte: String,
+        cible: Suppression,
+    },
 }
 
 /// Copie des réglages d'un élément : « Annuler » ne laisse aucune trace.
@@ -70,6 +74,8 @@ pub struct Proprietes {
     element: u64,
     source: Source,
     duree: f64,
+    duree_propre: bool,
+    duree_dossier: f64,
     cadrage: Cadrage,
     nom_camera: String,
     fichiers: Option<Fichiers>,
@@ -92,8 +98,8 @@ enum Cible {
 
 /// Fichiers d'un dossier, lus en arrière-plan : un disque réseau peut être lent.
 struct Fichiers {
-    attendus: Receiver<Option<Vec<String>>>,
-    noms: Option<Option<Vec<String>>>,
+    attendus: Receiver<Option<Vec<(String, dossier::Genre)>>>,
+    noms: Option<Option<Vec<(String, dossier::Genre)>>>,
 }
 
 impl Fichiers {
@@ -103,12 +109,12 @@ impl Fichiers {
         let (envoi, attendus) = channel();
         std::thread::spawn(move || {
             let liste = dossier::lister(&chemin, Ordre::Nom).ok();
-            envoi.send(liste.map(|l| l.into_iter().map(|f| f.nom).collect()))
+            envoi.send(liste.map(|l| l.into_iter().map(|f| (f.nom, f.genre)).collect()))
         });
         Some(Self { attendus, noms: None })
     }
 
-    fn noms(&mut self) -> &Option<Option<Vec<String>>> {
+    fn noms(&mut self) -> &Option<Option<Vec<(String, dossier::Genre)>>> {
         if let Ok(noms) = self.attendus.try_recv() {
             self.noms = Some(noms);
         }
@@ -139,7 +145,7 @@ fn cadre(
         .fill(style::CADRE)
         .stroke(egui::Stroke::new(1.0, style::TRAIT))
         .corner_radius(0);
-    egui::Modal::new(egui::Id::unique(("modale", titre))).frame(fond).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique(("modale", titre))).frame(fond).show(ctx, |ui| {
         ui.set_width(largeur);
         ui.spacing_mut().item_spacing.y = 0.0;
         let bande = |hauteur| egui::Frame::new().inner_margin(egui::Margin::symmetric(12, hauteur));
@@ -179,6 +185,9 @@ fn cadre(
             });
         });
     });
+    if matches!(reponse, Reponse::Rien) && modal.backdrop_response.clicked() {
+        reponse = Reponse::Fermer;
+    }
     if !occupe && matches!(reponse, Reponse::Rien) {
         let touche = |touche| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, touche));
         if touche(Key::Escape) {
@@ -234,48 +243,99 @@ fn secondes(ui: &mut Ui, valeur: &mut f64) {
     ui.label(style::discret("secondes"));
 }
 
-/// Intervalle, ordre et durées propres à certains fichiers.
+/// Intervalle, ordre, lecture des vidéos et réglages propres à certains fichiers.
 fn reglages_dossier(ui: &mut Ui, dossier: &mut Dossier, fichiers: &mut Option<Fichiers>) {
     ligne(ui, "Intervalle global", |ui| secondes(ui, &mut dossier.intervalle));
     ligne(ui, "Ordre", |ui| {
         liste(ui, "ordre", &mut dossier.ordre, &Ordre::TOUS.map(|o| (o, o.nom().to_string())));
     });
+    ligne(ui, "Lecture des vidéos", |ui| {
+        liste(
+            ui,
+            "lecture-video",
+            &mut dossier.lecture_video,
+            &LectureVideo::TOUTES.map(|l| (l, l.nom().to_string())),
+        );
+    });
     let Some(fichiers) = fichiers else { return };
-    ui.label(style::titre("Exceptions par fichier"));
-    let noms = match fichiers.noms() {
+    ui.label(style::titre("Médias du dossier"));
+    let fichiers_lus = match fichiers.noms() {
         None => return aide(ui, "Lecture du dossier…"),
         Some(None) => return aide(ui, "Dossier introuvable."),
         Some(Some(noms)) if noms.is_empty() => {
             return aide(ui, "Ce dossier ne contient ni image ni vidéo.");
         }
-        Some(Some(noms)) => noms,
+        Some(Some(noms)) => noms.clone(),
     };
-    egui::ScrollArea::vertical().max_height(170.0).id_salt("fichiers").show_rows(
-        ui,
-        24.0,
-        noms.len(),
-        |ui, visibles| {
-            for nom in &noms[visibles] {
-                ligne(ui, nom, |ui| {
+    egui::ScrollArea::vertical().max_height(220.0).id_salt("fichiers").show(ui, |ui| {
+        for (nom, genre) in &fichiers_lus {
+            ui.push_id(nom, |ui| {
+                let mut actif = dossier.fichier_actif(nom);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut actif, "");
+                    ui.add(egui::Label::new(style::titre(nom)).truncate());
+                });
+                if actif {
+                    dossier.reglage_mut(nom).actif = true;
+                } else {
+                    dossier.reglage_mut(nom).actif = false;
+                }
+                if !actif {
+                    ui.label(style::discret("Désactivé, sauté à la lecture"));
+                    dossier.nettoyer_fichier(nom);
+                    return;
+                }
+                ligne(ui, "Durée", |ui| {
                     let propre = dossier.fichiers.get(nom).and_then(|r| r.duree);
                     let mut coche = propre.is_some();
-                    ui.checkbox(&mut coche, "");
+                    ui.checkbox(&mut coche, "Durée propre");
                     match (coche, propre) {
                         (true, duree) => {
                             let mut duree = duree.unwrap_or(dossier.intervalle);
                             secondes(ui, &mut duree);
-                            let reglage = ReglageFichier { duree: Some(duree) };
-                            dossier.fichiers.insert(nom.clone(), reglage);
+                            let reglage = dossier.reglage_mut(nom);
+                            reglage.duree = Some(duree);
+                            reglage.duree_reelle = false;
                         }
                         (false, _) => {
-                            dossier.fichiers.remove(nom);
-                            ui.label(style::discret("Intervalle global"));
+                            dossier.reglage_mut(nom).duree = None;
+                            if *genre == dossier::Genre::Video {
+                                let mut reelle =
+                                    dossier.fichiers.get(nom).is_some_and(|r| r.duree_reelle);
+                                ui.checkbox(&mut reelle, "Durée réelle");
+                                dossier.reglage_mut(nom).duree_reelle = reelle;
+                                if !reelle {
+                                    ui.label(style::discret("Intervalle global"));
+                                }
+                            } else {
+                                ui.label(style::discret("Intervalle global"));
+                            }
                         }
                     }
                 });
-            }
-        },
-    );
+                if *genre == dossier::Genre::Video {
+                    ligne(ui, "Lecture", |ui| {
+                        let actuel = dossier.fichiers.get(nom).and_then(|r| r.lecture_video);
+                        let mut perso = actuel.is_some();
+                        ui.checkbox(&mut perso, "Choix propre");
+                        let mut choix = actuel.unwrap_or(dossier.lecture_video);
+                        if perso {
+                            liste(
+                                ui,
+                                "lecture-fichier",
+                                &mut choix,
+                                &LectureVideo::TOUTES.map(|l| (l, l.nom().to_string())),
+                            );
+                        } else {
+                            ui.label(style::discret(dossier.lecture_video.nom()));
+                        }
+                        dossier.reglage_mut(nom).lecture_video = perso.then_some(choix);
+                    });
+                }
+                dossier.nettoyer_fichier(nom);
+            });
+        }
+    });
 }
 
 impl Interface {
@@ -284,6 +344,8 @@ impl Interface {
         self.modale = Some(Modale::Proprietes(Box::new(Proprietes {
             element: id,
             duree: element.duree,
+            duree_propre: element.duree_propre,
+            duree_dossier: self.document.modele.duree_dossier,
             cadrage: element.cadrage,
             nom_camera: self.nom_element(element),
             fichiers: Fichiers::lire(&element.source),
@@ -321,6 +383,9 @@ impl Interface {
             Modale::OuvrirModele { modeles, choisi } => self.ouvrir_modele(ctx, modeles, choisi),
             Modale::Proprietes(proprietes) => self.proprietes(ctx, proprietes),
             Modale::Parametres(parametres) => self.parametres(ctx, parametres),
+            Modale::ConfirmerSuppression { texte, cible } => {
+                self.confirmer_suppression(ctx, texte, cible)
+            }
         };
         if suivante.is_some() {
             self.modale = suivante;
@@ -450,6 +515,7 @@ impl Interface {
         }) {
             Reponse::Rien => return Some(Modale::SansCamera { verification, memorisee }),
             Reponse::Bouton(1) => {
+                self.memoriser();
                 self.document.modele.elements.retain(|e| {
                     !matches!(&e.source, Source::Camera { identifiant, .. } if *identifiant == memorisee)
                 });
@@ -733,14 +799,26 @@ impl Interface {
             }
             _ => None,
         };
-        let largeur = if p.fichiers.is_some() { 520.0 } else { 460.0 };
+        let largeur = if p.fichiers.is_some() { 560.0 } else { 460.0 };
         match cadre(ctx, &titre, largeur, &["Annuler", "OK"], true, |ui| {
             if let Some((id, identite)) = &camera {
                 champs_camera(ui, id, identite, &mut p.nom_camera);
             }
             let dossier = matches!(p.source, Source::Dossier(_));
-            let libelle = if dossier { "Durée du dossier" } else { "Durée" };
-            ligne(ui, libelle, |ui| secondes(ui, &mut p.duree));
+            if dossier {
+                ligne(ui, "Durée par défaut du modèle", |ui| secondes(ui, &mut p.duree_dossier));
+                ligne(ui, "Durée du dossier", |ui| {
+                    ui.checkbox(&mut p.duree_propre, "Durée propre");
+                    if p.duree_propre {
+                        secondes(ui, &mut p.duree);
+                    } else {
+                        p.duree = p.duree_dossier;
+                        ui.label(style::discret("Durée par défaut du modèle"));
+                    }
+                });
+            } else {
+                ligne(ui, "Durée", |ui| secondes(ui, &mut p.duree));
+            }
             champ_cadrage(ui, "cadrage", &mut p.cadrage);
             if let Source::Dossier(dossier) = &mut p.source {
                 reglages_dossier(ui, dossier, &mut p.fichiers);
@@ -748,18 +826,47 @@ impl Interface {
         }) {
             Reponse::Rien => return Some(Modale::Proprietes(p)),
             Reponse::Bouton(1) => {
+                self.memoriser();
                 if let Some((id, _)) = &camera {
                     self.renommer_camera(id, &p.nom_camera);
                 }
+                if matches!(p.source, Source::Dossier(_)) {
+                    self.document.modele.duree_dossier = p.duree_dossier;
+                }
                 if let Some(element) = self.element_mut(p.element) {
                     element.duree = p.duree;
+                    element.duree_propre = p.duree_propre;
                     element.cadrage = p.cadrage;
                     element.source = p.source;
                 }
+                self.document.modele.appliquer_duree_dossier();
             }
             _ => {}
         }
         None
+    }
+
+    fn confirmer_suppression(
+        &mut self,
+        ctx: &Context,
+        texte: String,
+        cible: Suppression,
+    ) -> Option<Modale> {
+        match cadre(ctx, "Confirmer la suppression", 440.0, &["Annuler", "Supprimer"], true, |ui| {
+            ui.label(&texte);
+        }) {
+            Reponse::Rien => Some(Modale::ConfirmerSuppression { texte, cible }),
+            Reponse::Bouton(1) => {
+                match &cible {
+                    Suppression::Timeline(id) => self.supprimer(*id),
+                    Suppression::Fichier(_) | Suppression::Camera(_) => {
+                        self.retirer_bibliotheque(cible);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn parametres(&mut self, ctx: &Context, mut p: Box<Parametres>) -> Option<Modale> {

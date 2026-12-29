@@ -245,22 +245,27 @@ impl Interface {
             style::TEXTE,
             cote,
         );
-        if reponse.double_clicked()
-            && let Source::Camera { identifiant, .. } = &tuile.source
-        {
-            self.ouvrir_camera(identifiant.clone());
+        if reponse.double_clicked() {
+            match &tuile.source {
+                Source::Camera { identifiant, .. } => self.ouvrir_camera(identifiant.clone()),
+                source => self.ouvrir_source_bibliotheque(source.clone()),
+            }
         }
-        reponse.context_menu(|ui| match &tuile.source {
-            Source::Camera { identifiant, .. } => {
-                if ui.button("Propriétés").clicked() {
-                    self.ouvrir_camera(identifiant.clone());
+        reponse.context_menu(|ui| {
+            match &tuile.source {
+                Source::Camera { identifiant, .. } => {
+                    if ui.button("Propriétés").clicked() {
+                        self.ouvrir_camera(identifiant.clone());
+                    }
+                }
+                source => {
+                    if ui.button("Propriétés").clicked() {
+                        self.ouvrir_source_bibliotheque(source.clone());
+                    }
                 }
             }
-            source => {
-                if ui.button("Retirer de la bibliothèque").clicked() {
-                    let chemin = source.chemin().map(std::path::Path::to_path_buf);
-                    self.preferences.sources.retain(|s| Some(s) != chemin.as_ref());
-                }
+            if ui.button("Retirer de la bibliothèque").clicked() {
+                self.demander_suppression_bibliotheque(&tuile.source);
             }
         });
         reponse.on_hover_text(tuile.survol);
@@ -269,6 +274,32 @@ impl Interface {
     pub(super) fn ouvrir_camera(&mut self, id: String) {
         let nom = self.preferences.nom_camera(&id).unwrap_or_default().to_string();
         self.modale = Some(Modale::Camera { id, nom });
+    }
+
+    /// Ouvre les réglages de la première occurrence sur la timeline, sinon l'ajoute puis les ouvre.
+    fn ouvrir_source_bibliotheque(&mut self, source: Source) {
+        if self.verrouille() {
+            return;
+        }
+        if let Some(id) = self.document.modele.elements.iter().find_map(|element| {
+            let meme = match (&element.source, &source) {
+                (Source::Camera { identifiant: a, .. }, Source::Camera { identifiant: b, .. }) => {
+                    a == b
+                }
+                _ => {
+                    element.source.chemin().is_some() && element.source.chemin() == source.chemin()
+                }
+            };
+            meme.then_some(element.id)
+        }) {
+            self.selection = Some(id);
+            self.ouvrir_proprietes(id);
+            return;
+        }
+        self.inserer(source, self.document.modele.elements.len());
+        if let Some(id) = self.selection {
+            self.ouvrir_proprietes(id);
+        }
     }
 }
 

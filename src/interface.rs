@@ -57,17 +57,28 @@ struct Document {
     chemin: Option<PathBuf>,
     /// Contenu du fichier, pour savoir s'il reste des changements à enregistrer.
     enregistre: Vec<Element>,
+    duree_dossier_enregistree: f64,
 }
 
 impl Document {
     fn nouveau(modele: Modele, chemin: Option<PathBuf>) -> Self {
         let enregistre = modele.elements.clone();
-        Self { id: nouvel_identifiant(), modele, chemin, enregistre }
+        let duree_dossier_enregistree = modele.duree_dossier;
+        Self { id: nouvel_identifiant(), modele, chemin, enregistre, duree_dossier_enregistree }
     }
 
     fn modifie(&self) -> bool {
         self.modele.elements != self.enregistre
+            || self.modele.duree_dossier != self.duree_dossier_enregistree
     }
+}
+
+/// Instantané de la timeline, pour Ctrl+Z et Ctrl+Y.
+#[derive(Clone)]
+pub(super) struct Instantane {
+    elements: Vec<Element>,
+    duree_dossier: f64,
+    selection: Option<u64>,
 }
 
 /// La diffusion en cours. Son modèle est distinct de celui ouvert dans l'éditeur.
@@ -100,6 +111,13 @@ enum Suite {
 enum Demande {
     Importer,
     Retrouver { element: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Suppression {
+    Timeline(u64),
+    Fichier(Option<PathBuf>),
+    Camera(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -147,6 +165,8 @@ pub struct Interface {
     derniere_duree: Option<f64>,
     /// Téléphones dont les réglages retenus ont déjà été redemandés depuis leur retour.
     telephones_repris: BTreeSet<String>,
+    historique: Vec<Instantane>,
+    a_retablir: Vec<Instantane>,
 }
 
 impl Interface {
@@ -176,6 +196,8 @@ impl Interface {
             dernieres_voulues: BTreeSet::new(),
             derniere_duree: None,
             telephones_repris: BTreeSet::new(),
+            historique: Vec::new(),
+            a_retablir: Vec::new(),
         }
     }
 
@@ -257,6 +279,8 @@ impl Interface {
         self.selection = None;
         self.zoom = None;
         self.modale = None;
+        self.historique.clear();
+        self.a_retablir.clear();
         // Ceux de la diffusion en cours restent, les autres parlaient du modèle qu'on quitte.
         let diffusion = self.antenne.is_some();
         self.messages
@@ -348,6 +372,7 @@ impl Interface {
             return;
         }
         self.document.enregistre = self.document.modele.elements.clone();
+        self.document.duree_dossier_enregistree = self.document.modele.duree_dossier;
         self.document.chemin = Some(chemin);
         if let Some(antenne) = &mut self.antenne
             && antenne.document.id == self.document.id
@@ -514,19 +539,79 @@ impl Interface {
         self.document.modele.elements.iter().find(|e| e.id == id)
     }
 
-    fn element_mut(&mut self, id: u64) -> Option<&mut Element> {
+    pub(super) fn element_mut(&mut self, id: u64) -> Option<&mut Element> {
         self.document.modele.elements.iter_mut().find(|e| e.id == id)
+    }
+
+    pub(super) fn instantane(&self) -> Instantane {
+        Instantane {
+            elements: self.document.modele.elements.clone(),
+            duree_dossier: self.document.modele.duree_dossier,
+            selection: self.selection,
+        }
+    }
+
+    pub(super) fn memoriser(&mut self) {
+        if self.verrouille() {
+            return;
+        }
+        self.historique.push(self.instantane());
+        if self.historique.len() > 80 {
+            self.historique.remove(0);
+        }
+        self.a_retablir.clear();
+    }
+
+    pub(super) fn memoriser_instantane(&mut self, instantane: Instantane) {
+        if self.verrouille() {
+            return;
+        }
+        self.historique.push(instantane);
+        if self.historique.len() > 80 {
+            self.historique.remove(0);
+        }
+        self.a_retablir.clear();
+    }
+
+    fn restaurer(&mut self, instantane: Instantane) {
+        self.document.modele.elements = instantane.elements;
+        self.document.modele.duree_dossier = instantane.duree_dossier;
+        self.selection = instantane.selection;
+        self.modale = None;
+    }
+
+    fn annuler(&mut self) {
+        if self.verrouille() {
+            return;
+        }
+        let Some(precedent) = self.historique.pop() else { return };
+        self.a_retablir.push(self.instantane());
+        self.restaurer(precedent);
+    }
+
+    fn retablir(&mut self) {
+        if self.verrouille() {
+            return;
+        }
+        let Some(suivant) = self.a_retablir.pop() else { return };
+        self.historique.push(self.instantane());
+        self.restaurer(suivant);
     }
 
     fn inserer(&mut self, source: Source, rang: usize) {
         if self.verrouille() {
             return;
         }
+        self.memoriser();
         let mut element = Element::nouveau(source, self.preferences.transition);
         if let Source::Video { chemin, .. } = &element.source
             && let Some(duree) = self.vignettes.duree_video(chemin)
         {
             element.duree = borner_duree(duree);
+        }
+        if matches!(element.source, Source::Dossier(_)) {
+            element.duree_propre = false;
+            element.duree = self.document.modele.duree_dossier;
         }
         self.selection = Some(element.id);
         let elements = &mut self.document.modele.elements;
@@ -534,6 +619,10 @@ impl Interface {
     }
 
     fn deplacer(&mut self, id: u64, rang: usize) {
+        if self.verrouille() {
+            return;
+        }
+        self.memoriser();
         let elements = &mut self.document.modele.elements;
         let Some(ancien) = elements.iter().position(|e| e.id == id) else { return };
         let element = elements.remove(ancien);
@@ -541,12 +630,50 @@ impl Interface {
         elements.insert(rang.min(elements.len()), element);
     }
 
-    fn supprimer(&mut self, id: u64) {
+    pub(super) fn demander_suppression_timeline(&mut self, id: u64) {
         if self.verrouille() {
             return;
         }
+        let Some(element) = self.element(id) else { return };
+        self.modale = Some(Modale::ConfirmerSuppression {
+            texte: format!("Supprimer « {} » de la timeline ?", self.nom_element(element)),
+            cible: Suppression::Timeline(id),
+        });
+    }
+
+    pub(super) fn demander_suppression_bibliotheque(&mut self, source: &Source) {
+        let nom = self.nom_source(source);
+        let cible = match source {
+            Source::Camera { identifiant, .. } => Suppression::Camera(identifiant.clone()),
+            source => Suppression::Fichier(source.chemin().map(Path::to_path_buf)),
+        };
+        self.modale = Some(Modale::ConfirmerSuppression {
+            texte: format!("Retirer « {nom} » de la bibliothèque ?"),
+            cible,
+        });
+    }
+
+    pub(super) fn supprimer(&mut self, id: u64) {
+        if self.verrouille() {
+            return;
+        }
+        self.memoriser();
         self.document.modele.elements.retain(|e| e.id != id);
         self.selection = None;
+    }
+
+    pub(super) fn retirer_bibliotheque(&mut self, cible: Suppression) {
+        match cible {
+            Suppression::Timeline(_) => {}
+            Suppression::Fichier(chemin) => {
+                self.preferences.sources.retain(|s| Some(s) != chemin.as_ref());
+            }
+            Suppression::Camera(id) => {
+                if let Some(ajoutees) = &mut self.preferences.cameras_ajoutees {
+                    ajoutees.retain(|ajoutee| ajoutee != &id);
+                }
+            }
+        }
     }
 
     fn nom_element(&self, element: &Element) -> String {
@@ -1021,6 +1148,12 @@ impl Interface {
         if touche(Modifiers::COMMAND, Key::S) {
             self.enregistrer(None);
         }
+        if touche(Modifiers::COMMAND, Key::Z) {
+            self.annuler();
+        }
+        if touche(Modifiers::COMMAND, Key::Y) {
+            self.retablir();
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1034,7 +1167,7 @@ impl Interface {
         if let Some(id) = self.selection
             && (touche(Modifiers::NONE, Key::Delete) || touche(Modifiers::NONE, Key::Backspace))
         {
-            self.supprimer(id);
+            self.demander_suppression_timeline(id);
         }
     }
 
@@ -1069,6 +1202,21 @@ impl Interface {
             });
             ui.menu_button("Édition", |ui| {
                 ui.set_min_width(150.0);
+                let annuler =
+                    ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z));
+                let retablir =
+                    ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y));
+                ui.add_enabled_ui(!self.historique.is_empty() && !verrouille, |ui| {
+                    if ui.add(egui::Button::new("Annuler").shortcut_text(&annuler)).clicked() {
+                        self.annuler();
+                    }
+                });
+                ui.add_enabled_ui(!self.a_retablir.is_empty() && !verrouille, |ui| {
+                    if ui.add(egui::Button::new("Rétablir").shortcut_text(&retablir)).clicked() {
+                        self.retablir();
+                    }
+                });
+                ui.separator();
                 let choisi = self.selection.filter(|_| !verrouille);
                 ui.add_enabled_ui(choisi.is_some(), |ui| {
                     if ui.button("Propriétés").clicked()
@@ -1079,7 +1227,7 @@ impl Interface {
                     if ui.add(egui::Button::new("Supprimer").shortcut_text("Suppr")).clicked()
                         && let Some(id) = choisi
                     {
-                        self.supprimer(id);
+                        self.demander_suppression_timeline(id);
                     }
                 });
             });

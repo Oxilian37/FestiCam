@@ -189,6 +189,7 @@ pub fn source(chemin: &Path) -> Source {
             chemin,
             intervalle: crate::modele::INTERVALLE_DEFAUT,
             ordre: Ordre::default(),
+            lecture_video: Default::default(),
             fichiers: Default::default(),
         }),
     }

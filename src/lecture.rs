@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::dossier::{Fichier, Genre};
 use crate::modele::{
-    Cadrage, DUREE_TRANSITION_DEFAUT, Dossier, Element, Ordre, Source, Transition,
+    Cadrage, DUREE_TRANSITION_DEFAUT, Dossier, Element, LectureVideo, Ordre, Source, Transition,
+    borner_duree,
 };
 
 /// Avance avec laquelle le média suivant est ouvert, pour être prêt à l'heure.
@@ -56,6 +57,10 @@ pub trait Sources {
     fn etat(&mut self, vue: &Vue) -> Etat;
     /// Temps restant avant la fin d'une vidéo, s'il est connu.
     fn reste(&self, vue: &Vue) -> Option<f64>;
+    /// Durée d'une vidéo, si elle est connue.
+    fn duree(&self, vue: &Vue) -> Option<f64> {
+        Some(vue.depart + vue.temps + self.reste(vue)?)
+    }
     /// Contenu d'un dossier dans l'ordre de passage ; `None` tant qu'il n'est pas lu.
     /// `cle` change à chaque passage du dossier : il est donc relu à chaque fois.
     fn liste(&mut self, cle: u64, dossier: &Dossier) -> Option<Result<Vec<Fichier>, String>>;
@@ -739,9 +744,13 @@ impl Lecteur {
                     return Etat::Indisponible("dossier vide".into());
                 }
                 Some(Ok(mut liste)) => {
+                    liste.retain(|fichier| defilement.dossier.fichier_actif(&fichier.nom));
+                    if liste.is_empty() {
+                        return Etat::Indisponible("aucun média activé dans le dossier".into());
+                    }
                     defilement.position = match defilement.reprise.take() {
                         Some(reprise) => defilement.reprendre(reprise, &mut liste),
-                        None => defilement.rattraper(&liste),
+                        None => defilement.rattraper(&liste, sources),
                     };
                     defilement.liste = Some(liste);
                 }
@@ -785,18 +794,24 @@ impl Lecteur {
             }
             ContenuPassage::Dossier(defilement) => defilement,
         };
-        let Some(liste) = &defilement.liste else { return };
+        let Some(liste) = defilement.liste.as_ref() else { return };
         let nombre = liste.len();
-        let duree = defilement.dossier.duree_fichier(&liste[defilement.position].nom);
+        let fichier = liste[defilement.position].clone();
         let Some(vue) = &mut defilement.courante else { return };
         vue.temps += dt;
-        let vue = &*vue;
-        let ecoule = vue.depart + vue.temps;
-        let fini = ecoule >= duree || sources.etat(vue) == Etat::Terminee;
-        let reste = sources.reste(vue).map_or(duree - ecoule, |r| r.min(duree - ecoule));
+        let vue = vue.clone();
+        let depart = vue.depart;
+        let temps = vue.temps;
+        let image = matches!(vue.contenu, Contenu::Image(_));
+        let etat = sources.etat(&vue);
+        let reste_video = sources.reste(&vue);
+        let duree = defilement.duree_affichage(&fichier, Some(&vue), sources);
+        let ecoule = depart + temps;
+        let fini = ecoule >= duree || etat == Etat::Terminee;
+        let reste = reste_video.map_or(duree - ecoule, |r| r.min(duree - ecoule));
         let depassement = (ecoule - duree).clamp(0.0, dt);
 
-        if nombre == 1 && matches!(vue.contenu, Contenu::Image(_)) {
+        if nombre == 1 && image {
             return;
         }
         // Inutile d'ouvrir un fichier qui n'aura pas le temps d'être montré. La marge évite qu'un
@@ -857,12 +872,23 @@ impl DefilementDossier {
         Vue { id, nom: fichier.nom.clone(), contenu, cadrage: self.cadrage, depart, temps }
     }
 
+    fn duree_affichage(&self, fichier: &Fichier, vue: Option<&Vue>, sources: &impl Sources) -> f64 {
+        match self.dossier.duree_fichier(&fichier.nom) {
+            Some(duree) => duree,
+            None => vue
+                .and_then(|vue| sources.duree(vue))
+                .map(borner_duree)
+                .unwrap_or_else(|| borner_duree(self.dossier.intervalle)),
+        }
+    }
+
     /// Fichier montré après `decalage` secondes ; ne garde que le temps passé dans ce fichier.
-    fn rattraper(&mut self, liste: &[Fichier]) -> usize {
-        let tour: f64 = liste.iter().map(|f| self.dossier.duree_fichier(&f.nom)).sum();
-        self.decalage %= tour;
-        for (position, fichier) in liste.iter().enumerate() {
-            let duree = self.dossier.duree_fichier(&fichier.nom);
+    fn rattraper(&mut self, liste: &[Fichier], sources: &impl Sources) -> usize {
+        let durees: Vec<f64> =
+            liste.iter().map(|fichier| self.duree_affichage(fichier, None, sources)).collect();
+        let tour: f64 = durees.iter().sum();
+        self.decalage %= tour.max(0.001);
+        for (position, duree) in durees.into_iter().enumerate() {
             if self.decalage < duree {
                 return position;
             }
@@ -884,7 +910,11 @@ impl DefilementDossier {
         }
         for (rang, attendu) in reprise.liste[reprise.position..].iter().enumerate() {
             if let Some(position) = liste.iter().position(|f| f.nom == attendu.nom) {
-                self.decalage = if rang == 0 { reprise.ecoule } else { 0.0 };
+                self.decalage = if rang == 0 {
+                    self.reprise_video(&liste[position], reprise.ecoule)
+                } else {
+                    0.0
+                };
                 return position;
             }
         }
@@ -893,6 +923,17 @@ impl DefilementDossier {
 
     fn nom(&self, position: usize) -> String {
         self.liste.as_ref().map(|liste| liste[position].nom.clone()).unwrap_or_default()
+    }
+
+    /// Une vidéo en lecture complète repart du début ; une reprise garde l'instant d'arrêt.
+    fn reprise_video(&self, fichier: &Fichier, ecoule: f64) -> f64 {
+        if fichier.genre == Genre::Video
+            && self.dossier.lecture_video(&fichier.nom) == LectureVideo::Complet
+        {
+            0.0
+        } else {
+            ecoule
+        }
     }
 }
 
@@ -908,7 +949,8 @@ impl Passage {
     fn arret(&self, sources: &mut impl Sources) -> Option<Reprise> {
         let ContenuPassage::Dossier(defilement) = &self.contenu else { return None };
         let (liste, vue) = (defilement.liste.as_ref()?, defilement.courante.as_ref()?);
-        let duree = defilement.dossier.duree_fichier(&liste[defilement.position].nom);
+        let fichier = &liste[defilement.position];
+        let duree = defilement.duree_affichage(fichier, Some(vue), sources);
         let ecoule = vue.depart + vue.temps;
         let reste = sources.reste(vue).map_or(duree - ecoule, |r| r.min(duree - ecoule));
         let montre = reste <= RESTE_NEGLIGEABLE || sources.etat(vue) == Etat::Terminee;
