@@ -210,6 +210,23 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
 
     fun demanderImageCle() = poignee.post { encodeur?.demanderImageCle() }
 
+    /** Capture l'aperçu courant en JPEG, pour le mode Photo. */
+    fun prendrePhoto(suite: (ByteArray?) -> Unit) = poignee.post {
+        val rendu = rendu
+        val source = source
+        val taille = tailleCamera
+        if (rendu == null || source == null || session == null || taille == null) {
+            suite(null)
+            return@post
+        }
+        val versNaturel = Orientation.sortieVersNaturel(
+            source, quartsAffichage, reglages.rotation, reglages.miroir,
+        )
+        val largeur = if (reglages.rotation % 180 == 0) taille.width else taille.height
+        val hauteur = if (reglages.rotation % 180 == 0) taille.height else taille.width
+        suite(rendu.dessinerJpeg(largeur.coerceAtLeast(2), hauteur.coerceAtLeast(2), versNaturel))
+    }
+
     fun liberer() = poignee.post {
         voulue = false
         destination = null

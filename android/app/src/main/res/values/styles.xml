@@ -6,6 +6,11 @@
     <color name="accent">#FFFF9A3D</color>
     <color name="direct">#FFE5484D</color>
     <color name="discret">#FF9AA0AA</color>
+    <color name="bleu">#FF4084F6</color>
+    <color name="segment">#FF29292E</color>
+    <color name="trait">#FF3E3E45</color>
+    <color name="hors_ligne">#FFE5484D</color>
+    <color name="attente_photo">#FFF0B250</color>
 
     <style name="Theme.FestiCam" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:colorPrimary">@color/fond</item>

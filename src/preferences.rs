@@ -45,6 +45,9 @@ pub struct Preferences {
     pub telephones: BTreeMap<String, ReglagesTelephone>,
     /// Images, vidéos et dossiers importés.
     pub sources: Vec<PathBuf>,
+    /// Photomatons : téléphone USB, dossier suivi et dossier de destination.
+    #[serde(default)]
+    pub photomatons: Vec<crate::photomaton::Fiche>,
 }
 
 /// Réglages d'un téléphone, gardés pour les lui redonner à son retour.
@@ -92,6 +95,7 @@ impl Default for Preferences {
             cameras_ajoutees: Some(Vec::new()),
             telephones: BTreeMap::new(),
             sources: Vec::new(),
+            photomatons: Vec::new(),
         }
     }
 }
@@ -216,6 +220,13 @@ mod tests {
             cadrage: Cadrage::Rempli,
         }];
         p.ajouter_camera("usb:a".into());
+        p.photomatons.push(crate::photomaton::Fiche {
+            id: "photomaton-1".into(),
+            telephone: "android:ABC".into(),
+            nom: "Pixel 7".into(),
+            dossier_telephone: "DCIM/Camera".into(),
+            destination: "/photos/Pixel_7".into(),
+        });
         p.telephones.insert(
             "android:ABC".into(),
             ReglagesTelephone {

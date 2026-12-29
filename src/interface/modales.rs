@@ -1,6 +1,6 @@
 //! Fenêtres de réglage et de choix, posées au-dessus de l'éditeur.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,16 @@ pub enum Modale {
         texte: String,
         cible: Suppression,
     },
+    MiseAJour,
+    AjoutPhotomaton {
+        telephone: String,
+        dossier_telephone: String,
+        destination: PathBuf,
+        dossiers: Vec<String>,
+    },
+    Photomaton {
+        id: String,
+    },
 }
 
 /// Copie des réglages d'un élément : « Annuler » ne laisse aucune trace.
@@ -96,10 +106,18 @@ enum Cible {
     Source(usize),
 }
 
+/// Un média d'un dossier, pour l'aperçu des réglages.
+#[derive(Clone)]
+struct FichierDossier {
+    nom: String,
+    chemin: PathBuf,
+    video: bool,
+}
+
 /// Fichiers d'un dossier, lus en arrière-plan : un disque réseau peut être lent.
 struct Fichiers {
-    attendus: Receiver<Option<Vec<(String, dossier::Genre)>>>,
-    noms: Option<Option<Vec<(String, dossier::Genre)>>>,
+    attendus: Receiver<Option<Vec<FichierDossier>>>,
+    noms: Option<Option<Vec<FichierDossier>>>,
 }
 
 impl Fichiers {
@@ -109,12 +127,20 @@ impl Fichiers {
         let (envoi, attendus) = channel();
         std::thread::spawn(move || {
             let liste = dossier::lister(&chemin, Ordre::Nom).ok();
-            envoi.send(liste.map(|l| l.into_iter().map(|f| (f.nom, f.genre)).collect()))
+            envoi.send(liste.map(|l| {
+                l.into_iter()
+                    .map(|f| FichierDossier {
+                        nom: f.nom,
+                        chemin: f.chemin,
+                        video: f.genre == dossier::Genre::Video,
+                    })
+                    .collect()
+            }))
         });
         Some(Self { attendus, noms: None })
     }
 
-    fn noms(&mut self) -> &Option<Option<Vec<(String, dossier::Genre)>>> {
+    fn noms(&mut self) -> &Option<Option<Vec<FichierDossier>>> {
         if let Ok(noms) = self.attendus.try_recv() {
             self.noms = Some(noms);
         }
@@ -268,7 +294,8 @@ fn reglages_dossier(ui: &mut Ui, dossier: &mut Dossier, fichiers: &mut Option<Fi
         Some(Some(noms)) => noms.clone(),
     };
     egui::ScrollArea::vertical().max_height(220.0).id_salt("fichiers").show(ui, |ui| {
-        for (nom, genre) in &fichiers_lus {
+        for fichier in &fichiers_lus {
+            let nom = fichier.nom.as_str();
             ui.push_id(nom, |ui| {
                 let mut actif = dossier.fichier_actif(nom);
                 ui.horizontal(|ui| {
@@ -295,7 +322,7 @@ fn reglages_dossier(ui: &mut Ui, dossier: &mut Dossier, fichiers: &mut Option<Fi
                         }
                         (false, _) => {
                             dossier.reglage_mut(nom).duree = None;
-                            if *genre == dossier::Genre::Video {
+                            if fichier.video {
                                 let mut reelle =
                                     dossier.fichiers.get(nom).is_some_and(|r| r.duree_reelle);
                                 ui.checkbox(&mut reelle, "Durée réelle");
@@ -309,7 +336,7 @@ fn reglages_dossier(ui: &mut Ui, dossier: &mut Dossier, fichiers: &mut Option<Fi
                         }
                     }
                 });
-                if *genre == dossier::Genre::Video {
+                if fichier.video {
                     ligne(ui, "Lecture", |ui| {
                         let actuel = dossier.fichiers.get(nom).and_then(|r| r.lecture_video);
                         let mut perso = actuel.is_some();
@@ -335,6 +362,144 @@ fn reglages_dossier(ui: &mut Ui, dossier: &mut Dossier, fichiers: &mut Option<Fi
 }
 
 impl Interface {
+    fn reglages_dossier_avec_apercu(
+        &mut self,
+        ui: &mut Ui,
+        dossier: &mut crate::modele::Dossier,
+        fichiers: &mut Option<Fichiers>,
+    ) {
+        ligne(ui, "Intervalle global", |ui| secondes(ui, &mut dossier.intervalle));
+        ligne(ui, "Ordre", |ui| {
+            liste(ui, "ordre", &mut dossier.ordre, &Ordre::TOUS.map(|o| (o, o.nom().to_string())));
+        });
+        ligne(ui, "Lecture des vidéos", |ui| {
+            liste(
+                ui,
+                "lecture-video-apercu",
+                &mut dossier.lecture_video,
+                &LectureVideo::TOUTES.map(|l| (l, l.nom().to_string())),
+            );
+        });
+        let Some(fichiers) = fichiers else { return };
+        ui.label(style::titre("Médias du dossier"));
+        aide(ui, "Un média sans durée propre garde l’intervalle du dossier.");
+        let noms = match fichiers.noms() {
+            None => return aide(ui, "Lecture du dossier…"),
+            Some(None) => return aide(ui, "Dossier introuvable."),
+            Some(Some(noms)) if noms.is_empty() => {
+                return aide(ui, "Ce dossier ne contient ni image ni vidéo.");
+            }
+            Some(Some(noms)) => noms.clone(),
+        };
+        let apercus: Vec<_> = noms
+            .iter()
+            .map(|fichier| {
+                let (texture, _, _) = self.vignette(&fichier.chemin);
+                (fichier.clone(), texture)
+            })
+            .collect();
+        egui::ScrollArea::vertical().max_height(280.0).id_salt("fichiers").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (fichier, texture) in &apercus {
+                    ui.push_id(&fichier.nom, |ui| {
+                        egui::Frame::new()
+                            .fill(style::RELIEF)
+                            .stroke(egui::Stroke::new(1.0, style::TRAIT))
+                            .corner_radius(0)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.set_width(168.0);
+                                let (cadre, _) =
+                                    ui.allocate_exact_size(vec2(168.0, 72.0), egui::Sense::hover());
+                                ui.painter().rect_filled(cadre, 0.0, egui::Color32::BLACK);
+                                match texture {
+                                    Some(image) => style::image_entiere(
+                                        ui.painter(),
+                                        image.texture,
+                                        image.taille,
+                                        cadre.shrink(1.0),
+                                    ),
+                                    None => {
+                                        ui.painter().text(
+                                            cadre.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            if fichier.video { "▶ vidéo" } else { "…" },
+                                            style::normal(12.0),
+                                            style::TEXTE,
+                                        );
+                                    }
+                                }
+                                let mut actif = dossier.fichier_actif(&fichier.nom);
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut actif, "");
+                                    ui.add(egui::Label::new(style::titre(&fichier.nom)).truncate())
+                                        .on_hover_text(fichier.chemin.display().to_string());
+                                });
+                                dossier.reglage_mut(&fichier.nom).actif = actif;
+                                if !actif {
+                                    ui.label(style::discret("Désactivé, sauté à la lecture"));
+                                    dossier.nettoyer_fichier(&fichier.nom);
+                                    return;
+                                }
+                                let propre =
+                                    dossier.fichiers.get(&fichier.nom).and_then(|r| r.duree);
+                                let mut coche = propre.is_some();
+                                ui.checkbox(&mut coche, "Durée propre");
+                                match (coche, propre) {
+                                    (true, duree) => {
+                                        let mut duree = duree.unwrap_or(dossier.intervalle);
+                                        secondes(ui, &mut duree);
+                                        let reglage = dossier.reglage_mut(&fichier.nom);
+                                        reglage.duree = Some(duree);
+                                        reglage.duree_reelle = false;
+                                    }
+                                    (false, _) => {
+                                        dossier.reglage_mut(&fichier.nom).duree = None;
+                                        if fichier.video {
+                                            let mut reelle = dossier
+                                                .fichiers
+                                                .get(&fichier.nom)
+                                                .is_some_and(|r| r.duree_reelle);
+                                            ui.checkbox(&mut reelle, "Durée réelle");
+                                            dossier.reglage_mut(&fichier.nom).duree_reelle = reelle;
+                                            if !reelle {
+                                                ui.label(style::discret("Intervalle du dossier"));
+                                            }
+                                        } else {
+                                            ui.label(style::discret("Intervalle du dossier"));
+                                        }
+                                    }
+                                }
+                                if fichier.video {
+                                    let actuel = dossier
+                                        .fichiers
+                                        .get(&fichier.nom)
+                                        .and_then(|r| r.lecture_video);
+                                    let mut perso = actuel.is_some();
+                                    ui.checkbox(&mut perso, "Choix propre");
+                                    let mut choix = actuel.unwrap_or(dossier.lecture_video);
+                                    if perso {
+                                        liste(
+                                            ui,
+                                            "lecture-fichier",
+                                            &mut choix,
+                                            &LectureVideo::TOUTES.map(|l| (l, l.nom().to_string())),
+                                        );
+                                    } else {
+                                        ui.label(style::discret(dossier.lecture_video.nom()));
+                                    }
+                                    dossier.reglage_mut(&fichier.nom).lecture_video =
+                                        perso.then_some(choix);
+                                }
+                                dossier.nettoyer_fichier(&fichier.nom);
+                            });
+                    });
+                }
+            });
+        });
+    }
+
     pub(super) fn ouvrir_proprietes(&mut self, id: u64) {
         let Some(element) = self.element(id).filter(|_| !self.verrouille()) else { return };
         self.modale = Some(Modale::Proprietes(Box::new(Proprietes {
@@ -382,6 +547,11 @@ impl Interface {
             Modale::ConfirmerSuppression { texte, cible } => {
                 self.confirmer_suppression(ctx, texte, cible)
             }
+            Modale::MiseAJour => self.mise_a_jour(ctx),
+            Modale::AjoutPhotomaton { telephone, dossier_telephone, destination, dossiers } => {
+                self.ajout_photomaton(ctx, telephone, dossier_telephone, destination, dossiers)
+            }
+            Modale::Photomaton { id } => self.photomaton(ctx, id),
         };
         if suivante.is_some() {
             self.modale = suivante;
@@ -580,23 +750,27 @@ impl Interface {
                     let nom =
                         self.preferences.nom_camera(&camera.id).unwrap_or(&camera.nom_systeme);
                     let deja = self.preferences.camera_ajoutee(&camera.id);
-                    let texte = if deja {
-                        format!("{nom} — déjà dans la bibliothèque")
+                    let telephone = camera.id.starts_with("android:");
+                    let badge = if telephone { "TEL" } else { "CAM" };
+                    let etat = match self.publication.etats.get(&camera.id) {
+                        Some(crate::cameras::Etat::Active) => "disponible",
+                        Some(crate::cameras::Etat::Indisponible(_)) => "indisponible",
+                        _ => "ouverture…",
+                    };
+                    let detail = if deja {
+                        format!("Déjà dans la bibliothèque · {etat}")
+                    } else if telephone {
+                        format!("Téléphone USB · FestiCam Caméra · {etat}")
                     } else {
-                        nom.to_string()
+                        format!("{} · {etat}", camera.nom_systeme)
                     };
                     let selection = choisie.as_deref() == Some(camera.id.as_str());
-                    if ui.selectable_label(selection, texte).clicked() && !deja {
+                    if style::carte_choix_badge(ui, selection, Some(badge), nom, &detail).clicked()
+                        && !deja
+                    {
                         choisie = Some(camera.id.clone());
                     }
-                    if camera.id.starts_with("android:")
-                        && let Some(telephone) =
-                            self.publication.telephones.iter().find(|t| t.id == camera.id)
-                    {
-                        ui.label(style::discret(crate::cameras::telephones::explication(
-                            telephone,
-                        )));
-                    }
+                    ui.add_space(6.0);
                 }
             });
         match reponse {
@@ -660,15 +834,25 @@ impl Interface {
                 ui.label("Aucun modèle rangé.");
                 return;
             }
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (rang, chemin) in modeles.iter().enumerate() {
                     let nom = chemin
                         .file_stem()
                         .map(|nom| nom.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    if ui.selectable_label(choisi == Some(rang), nom).clicked() {
+                    let detail = detail_modele(chemin);
+                    if style::carte_choix_badge(
+                        ui,
+                        choisi == Some(rang),
+                        Some("MOD"),
+                        &nom,
+                        &detail,
+                    )
+                    .clicked()
+                    {
                         choisi = Some(rang);
                     }
+                    ui.add_space(6.0);
                 }
             });
         });
@@ -699,8 +883,8 @@ impl Interface {
             }
             for telephone in &telephones {
                 ui.label(style::titre(&telephone.nom));
-                ui.label(crate::cameras::telephones::explication(telephone));
-                if telephone.mise_a_jour && ui.button("Mettre à jour").clicked() {
+                ui.label(style::discret(crate::cameras::telephones::explication(telephone)));
+                if telephone.mise_a_jour && ui.button("Mettre à jour FestiCam Caméra").clicked() {
                     demande = Some(telephone.id.clone());
                 }
                 if let Some(etat) = &telephone.etat {
@@ -708,31 +892,53 @@ impl Interface {
                     let mut qualite = etat.qualite;
                     let mut rotation = etat.rotation;
                     let mut miroir = etat.miroir;
-                    ui.horizontal_wrapped(|ui| {
-                        for (valeur, nom) in [
+                    ui.columns(2, |colonnes| {
+                        colonnes[0].label(style::discret("Objectif"));
+                        let objectifs: Vec<_> = [
                             (festicam_telephones::Objectif::Arriere, "Arrière"),
                             (festicam_telephones::Objectif::Avant, "Avant"),
-                        ] {
-                            if etat.objectifs.contains(&valeur) {
-                                ui.selectable_value(&mut objectif, valeur, nom);
-                            }
+                        ]
+                        .into_iter()
+                        .filter(|(valeur, _)| etat.objectifs.contains(valeur))
+                        .collect();
+                        let noms: Vec<&str> = objectifs.iter().map(|(_, nom)| *nom).collect();
+                        let actuel = objectifs
+                            .iter()
+                            .position(|(valeur, _)| *valeur == objectif)
+                            .unwrap_or(0);
+                        if let Some(rang) = style::segments(&mut colonnes[0], &noms, actuel) {
+                            objectif = objectifs[rang].0;
+                        }
+                        colonnes[1].label(style::discret("Qualité"));
+                        let qualites: Vec<String> =
+                            etat.qualites.iter().map(ToString::to_string).collect();
+                        let noms: Vec<&str> = qualites.iter().map(String::as_str).collect();
+                        let actuel =
+                            etat.qualites.iter().position(|valeur| *valeur == qualite).unwrap_or(0);
+                        if let Some(rang) = style::segments(&mut colonnes[1], &noms, actuel) {
+                            qualite = etat.qualites[rang];
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        for valeur in &etat.qualites {
-                            ui.selectable_value(&mut qualite, *valeur, valeur.to_string());
+                    ui.columns(2, |colonnes| {
+                        colonnes[0].label(style::discret("Rotation"));
+                        let rotations = festicam_telephones::Rotation::TOUTES;
+                        let noms: Vec<String> = rotations
+                            .iter()
+                            .map(|valeur| format!("{}°", valeur.degres()))
+                            .collect();
+                        let noms: Vec<&str> = noms.iter().map(String::as_str).collect();
+                        let actuel =
+                            rotations.iter().position(|valeur| *valeur == rotation).unwrap_or(0);
+                        if let Some(rang) = style::segments(&mut colonnes[0], &noms, actuel) {
+                            rotation = rotations[rang];
                         }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Rotation");
-                        for valeur in festicam_telephones::Rotation::TOUTES {
-                            ui.selectable_value(
-                                &mut rotation,
-                                valeur,
-                                format!("{}°", valeur.degres()),
-                            );
+                        colonnes[1].label(style::discret("Miroir"));
+                        let actuel = usize::from(miroir);
+                        if let Some(rang) =
+                            style::segments(&mut colonnes[1], &["Non", "Oui"], actuel)
+                        {
+                            miroir = rang == 1;
                         }
-                        ui.checkbox(&mut miroir, "Miroir");
                     });
                     let reglage = festicam_telephones::Reglage {
                         objectif: (objectif != etat.objectif).then_some(objectif),
@@ -795,7 +1001,7 @@ impl Interface {
             }
             _ => None,
         };
-        let largeur = if p.fichiers.is_some() { 560.0 } else { 460.0 };
+        let largeur = if p.fichiers.is_some() { 720.0 } else { 460.0 };
         match cadre(ctx, &titre, largeur, &["Annuler", "OK"], true, |ui| {
             if let Some((id, identite)) = &camera {
                 champs_camera(ui, id, identite, &mut p.nom_camera);
@@ -817,7 +1023,7 @@ impl Interface {
             }
             champ_cadrage(ui, "cadrage", &mut p.cadrage);
             if let Source::Dossier(dossier) = &mut p.source {
-                reglages_dossier(ui, dossier, &mut p.fichiers);
+                self.reglages_dossier_avec_apercu(ui, dossier, &mut p.fichiers);
             }
         }) {
             Reponse::Rien => return Some(Modale::Proprietes(p)),
@@ -898,6 +1104,7 @@ impl Interface {
             let hauteur = ctx.content_rect().height() - 150.0;
             egui::ScrollArea::vertical().max_height(hauteur).show(ui, |ui| {
                 let copie = &mut p.copie;
+                ui.label(style::titre("Écrans et caméra"));
                 ligne(ui, "Écran de l’éditeur", |ui| {
                     let choix = ecrans(&copie.ecran_editeur);
                     liste(ui, "ecran-editeur", &mut copie.ecran_editeur, &choix);
@@ -909,6 +1116,8 @@ impl Interface {
                 ligne(ui, "Caméra préférée", |ui| {
                     liste(ui, "camera", &mut copie.camera_preferee, &cameras);
                 });
+                trait_(ui);
+                ui.label(style::titre("Transitions"));
                 ligne(ui, "Transition par défaut", |ui| {
                     let choix = Transition::TOUTES.map(|t| (t, t.nom().to_string()));
                     liste(ui, "transition", &mut copie.transition, &choix);
@@ -1041,6 +1250,225 @@ impl Interface {
         sources
     }
 
+    pub(super) fn ouvrir_ajout_photomaton(&mut self) {
+        let telephone =
+            self.publication.telephones.first().map(|t| t.id.clone()).unwrap_or_default();
+        let nom = self
+            .publication
+            .telephones
+            .iter()
+            .find(|t| t.id == telephone)
+            .map(|t| t.nom.clone())
+            .unwrap_or_else(|| "telephone".into());
+        let dossiers = if telephone.is_empty() {
+            crate::photomaton::DOSSIERS_TELEPHONE.iter().map(|d| (*d).to_string()).collect()
+        } else {
+            crate::photomaton::lister_dossiers_telephone(&telephone)
+        };
+        self.modale = Some(Modale::AjoutPhotomaton {
+            telephone,
+            dossier_telephone: crate::photomaton::DOSSIER_TELEPHONE_DEFAUT.into(),
+            destination: crate::photomaton::destination_defaut(&nom),
+            dossiers,
+        });
+    }
+
+    fn ajout_photomaton(
+        &mut self,
+        ctx: &egui::Context,
+        mut telephone: String,
+        mut dossier_telephone: String,
+        mut destination: PathBuf,
+        mut dossiers: Vec<String>,
+    ) -> Option<Modale> {
+        let telephones = self.publication.telephones.clone();
+        let mut parcourir = false;
+        let mut demarrer = false;
+        let reponse = cadre(
+            ctx,
+            "Ajouter un Photomaton",
+            560.0,
+            &["Annuler", "Démarrer"],
+            true,
+            |ui| {
+                if telephones.is_empty() {
+                    ui.label("Aucun téléphone USB branché.");
+                }
+                ligne(ui, "Téléphone USB", |ui| {
+                    let actuel = telephones
+                        .iter()
+                        .find(|t| t.id == telephone)
+                        .map(|t| format!("{} — branché", t.nom))
+                        .unwrap_or_else(|| "Aucun".into());
+                    ComboBox::from_id_salt("photomaton-tel")
+                        .width(ui.available_width())
+                        .selected_text(actuel)
+                        .show_ui(ui, |ui| {
+                            for t in &telephones {
+                                if ui
+                                    .selectable_value(
+                                        &mut telephone,
+                                        t.id.clone(),
+                                        format!("{} — branché", t.nom),
+                                    )
+                                    .changed()
+                                {
+                                    dossiers = crate::photomaton::lister_dossiers_telephone(&t.id);
+                                    destination = crate::photomaton::destination_defaut(&t.nom);
+                                }
+                            }
+                        });
+                });
+                ligne(ui, "Dossier du téléphone", |ui| {
+                    let choix: Vec<(String, String)> =
+                        dossiers.iter().map(|d| (d.clone(), d.clone())).collect();
+                    liste(ui, "photomaton-dossier", &mut dossier_telephone, &choix);
+                });
+                aide(
+                    ui,
+                    "DCIM/Camera est proposé par défaut. Un autre dossier du téléphone peut être choisi.",
+                );
+                ligne(ui, "Dossier sur l’ordinateur", |ui| {
+                    ui.add(egui::Label::new(destination.display().to_string()).truncate());
+                    if ui.button("Parcourir…").clicked() {
+                        parcourir = true;
+                    }
+                });
+                aide(
+                    ui,
+                    "Démarrer lance la surveillance en arrière-plan. Elle s’arrête avec Arrêter, ou si \
+                 le téléphone est débranché. Le dossier de destination devient une source Photomaton \
+                 du modèle.",
+                );
+            },
+        );
+        if parcourir {
+            self.choisir_destination_photomaton();
+        }
+        if matches!(reponse, Reponse::Bouton(1)) {
+            demarrer = true;
+        }
+        if demarrer && !telephone.is_empty() {
+            let nom = telephones
+                .iter()
+                .find(|t| t.id == telephone)
+                .map(|t| t.nom.clone())
+                .unwrap_or_else(|| "Téléphone".into());
+            let fiche = crate::photomaton::Fiche {
+                id: format!("photomaton-{}", crate::modele::nouvel_identifiant()),
+                telephone,
+                nom,
+                dossier_telephone,
+                destination,
+            };
+            self.demarrer_photomaton(fiche);
+            self.groupe = super::style::Groupe::Photomaton;
+            return None;
+        }
+        matches!(reponse, Reponse::Rien).then_some(Modale::AjoutPhotomaton {
+            telephone,
+            dossier_telephone,
+            destination,
+            dossiers,
+        })
+    }
+
+    fn photomaton(&mut self, ctx: &egui::Context, id: String) -> Option<Modale> {
+        let fiche = self.preferences.photomatons.iter().find(|f| f.id == id).cloned()?;
+        let etat = self.etat_photomaton(&id);
+        let branche = self.publication.telephones.iter().any(|t| t.id == fiche.telephone);
+        let mut arreter = false;
+        let mut demarrer = false;
+        let boutons = if etat.actif { ["Fermer", "Arrêter"] } else { ["Fermer", "Démarrer"] };
+        let titre = format!("Photomaton · {}", fiche.nom);
+        let reponse = cadre(ctx, &titre, 520.0, &boutons, true, |ui| {
+            let etat_texte = if etat.actif {
+                format!("Surveillance en arrière-plan · {} photos reçues", etat.recus)
+            } else {
+                "Surveillance arrêtée".into()
+            };
+            ligne(ui, "État", |ui| {
+                ui.label(etat_texte);
+            });
+            ligne(ui, "Téléphone USB", |ui| {
+                let suffixe = if branche { "branché" } else { "débranché" };
+                ui.label(format!("{} — {suffixe}", fiche.nom));
+            });
+            ligne(ui, "Dossier du téléphone", |ui| {
+                ui.label(&fiche.dossier_telephone);
+            });
+            ligne(ui, "Dossier sur l’ordinateur", |ui| {
+                ui.label(fiche.destination.display().to_string());
+            });
+            aide(
+                ui,
+                "Si le téléphone est débranché, la surveillance s’arrête. La source Photomaton \
+                 reste dans la bibliothèque.",
+            );
+        });
+        if matches!(reponse, Reponse::Bouton(1)) {
+            if etat.actif {
+                arreter = true;
+            } else {
+                demarrer = true;
+            }
+        }
+        if arreter {
+            self.arreter_photomaton(&id);
+            return None;
+        }
+        if demarrer {
+            self.demarrer_photomaton(fiche);
+            return None;
+        }
+        matches!(reponse, Reponse::Rien).then_some(Modale::Photomaton { id })
+    }
+
+    fn mise_a_jour(&mut self, ctx: &egui::Context) -> Option<Modale> {
+        let etat = self.mise_a_jour.clone();
+        let reponse = cadre(ctx, "Mise à jour", 520.0, &["Fermer"], true, |ui| {
+            aide(
+                ui,
+                "Le bouton reste dans l’en-tête. Voici ses états. Le dépôt public viendra plus tard.",
+            );
+            ui.columns(2, |colonnes| {
+                carte_etat_maj(
+                    &mut colonnes[0],
+                    "À jour",
+                    "Mise à jour",
+                    "FestiCam est à jour.",
+                    false,
+                );
+                carte_etat_maj(
+                    &mut colonnes[1],
+                    "Disponible",
+                    "Mise à jour disponible",
+                    "Version 1.4 prête à installer.",
+                    matches!(etat, crate::mise_a_jour::Etat::Disponible { .. }),
+                );
+            });
+            ui.columns(2, |colonnes| {
+                carte_etat_maj(
+                    &mut colonnes[0],
+                    "Téléchargement",
+                    "Téléchargement… 62 %",
+                    "",
+                    matches!(etat, crate::mise_a_jour::Etat::Telechargement { .. }),
+                );
+                carte_etat_maj(
+                    &mut colonnes[1],
+                    "Prête",
+                    "Redémarrer pour installer",
+                    "",
+                    matches!(etat, crate::mise_a_jour::Etat::Prete),
+                );
+            });
+            ui.add_space(8.0);
+            ui.label(etat.detail());
+        });
+        matches!(reponse, Reponse::Rien).then_some(Modale::MiseAJour)
+    }
+
     fn choisir_source(&self, ui: &mut Ui, choisie: &mut Source) {
         let nom = |source: &Source| match source.chemin() {
             Some(chemin) => bibliotheque::nom_affiche(chemin, &self.preferences.sources),
@@ -1134,6 +1562,47 @@ impl Parametres {
             None => *self.raccourci(cible) = Some(appui),
         }
     }
+}
+
+fn detail_modele(chemin: &Path) -> String {
+    let Ok(modele) = crate::modele::Modele::ouvrir(chemin) else {
+        return "Modèle illisible".into();
+    };
+    let n = modele.elements.len();
+    let elements = if n == 1 { "1 élément".into() } else { format!("{n} éléments") };
+    let duree = style::horloge(modele.duree_totale());
+    format!("{elements} · {duree} · {}", date_fichier(chemin))
+}
+
+fn date_fichier(chemin: &Path) -> String {
+    let Ok(modifie) = std::fs::metadata(chemin).and_then(|m| m.modified()) else {
+        return "date inconnue".into();
+    };
+    let Ok(ecart) = std::time::SystemTime::now().duration_since(modifie) else {
+        return "modifié aujourd’hui".into();
+    };
+    match ecart.as_secs() / 86_400 {
+        0 => "modifié aujourd’hui".into(),
+        1 => "modifié hier".into(),
+        jours => format!("modifié il y a {jours} jours"),
+    }
+}
+
+fn carte_etat_maj(ui: &mut Ui, titre: &str, bouton: &str, detail: &str, actif: bool) {
+    egui::Frame::new()
+        .fill(style::RELIEF)
+        .stroke(egui::Stroke::new(1.0, if actif { style::ACCENT } else { style::TRAIT }))
+        .corner_radius(0)
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.label(style::discret(titre));
+            let bouton =
+                if actif { style::bouton_principal(bouton) } else { egui::Button::new(bouton) };
+            ui.add(bouton);
+            if !detail.is_empty() {
+                ui.label(style::discret(detail));
+            }
+        });
 }
 
 fn champs_camera(ui: &mut Ui, id: &str, identite: &str, nom: &mut String) {

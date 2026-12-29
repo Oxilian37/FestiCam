@@ -19,7 +19,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.PopupMenu
+import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -44,10 +44,14 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     /** Objectifs présents, et qualités possibles de chacun. */
     private lateinit var possibles: Map<Objectif, List<Qualite>>
-    private lateinit var boutonObjectif: Button
-    private lateinit var boutonQualite: Button
-    private lateinit var boutonRotation: Button
-    private lateinit var boutonMiroir: Button
+    private lateinit var photos: Photos
+    private lateinit var reglagesWebcam: View
+    private lateinit var reglagesPhoto: View
+    private lateinit var dossierPhoto: TextView
+    private lateinit var aidePhoto: TextView
+    private lateinit var boutonWebcam: Button
+    private lateinit var boutonPhoto: Button
+    private var modePhoto = false
     private var visible = false
 
     /** Le téléphone retourné d'un demi-tour ne change pas sa configuration, seulement l'écran. */
@@ -80,20 +84,21 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
                 Qualite.entries.find { it.code == memoire.getString(QUALITE, null) } ?: Qualite.P720,
             ),
         )
-        boutonObjectif = findViewById(R.id.objectif)
-        boutonQualite = findViewById(R.id.qualite)
-        boutonRotation = findViewById(R.id.rotation)
-        boutonMiroir = findViewById(R.id.miroir)
-        boutonObjectif.setOnClickListener {
-            possibles.keys.firstOrNull { it != reglages.objectif }
-                ?.let { regler(pourObjectif(it, reglages.qualite)) }
-        }
-        boutonQualite.setOnClickListener { choisirQualite() }
-        boutonRotation.setOnClickListener {
-            regler(reglages.copy(rotation = (reglages.rotation + 90) % 360))
-        }
-        boutonMiroir.setOnClickListener { regler(reglages.copy(miroir = !reglages.miroir)) }
+        photos = Photos(this)
+        photos.dossier().mkdirs()
+        photos.ecrireCheminPourOrdinateur()
+        reglagesWebcam = findViewById(R.id.reglages_webcam)
+        reglagesPhoto = findViewById(R.id.reglages_photo)
+        dossierPhoto = findViewById(R.id.dossier_photo)
+        aidePhoto = findViewById(R.id.aide_photo)
+        boutonWebcam = findViewById(R.id.mode_webcam)
+        boutonPhoto = findViewById(R.id.mode_photo)
+        boutonWebcam.setOnClickListener { choisirMode(false) }
+        boutonPhoto.setOnClickListener { choisirMode(true) }
+        findViewById<Button>(R.id.declencheur).setOnClickListener { prendrePhoto() }
+        findViewById<Button>(R.id.choisir_dossier).setOnClickListener { choisirDossierPhoto() }
         findViewById<SurfaceView>(R.id.apercu).holder.addCallback(this)
+        demanderStockage()
     }
 
     override fun onStart() {
@@ -190,17 +195,84 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         return if (permise) present else present.copy(qualite = Qualite.P720)
     }
 
-    private fun choisirQualite() {
-        val menu = PopupMenu(this, boutonQualite)
-        possibles[reglages.objectif].orEmpty().forEach { choix ->
-            menu.menu.add(1, choix.ordinal, choix.ordinal, choix.code).isChecked = choix == reglages.qualite
+    private fun choisirMode(photo: Boolean) {
+        modePhoto = photo
+        afficher()
+    }
+
+    private fun prendrePhoto() {
+        moteur.prendrePhoto { jpeg ->
+            val ok = jpeg != null && photos.enregistrer(jpeg, connexion != null)
+            runOnUiThread {
+                if (!ok) texteEtat.setText(R.string.photo_impossible)
+                afficher()
+            }
         }
-        menu.menu.setGroupCheckable(1, true, true)
-        menu.setOnMenuItemClickListener {
-            regler(reglages.copy(qualite = Qualite.entries[it.itemId]))
-            true
+    }
+
+    private fun choisirDossierPhoto() {
+        if (Build.VERSION.SDK_INT >= 21) {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), DEMANDE_DOSSIER)
         }
-        menu.show()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == DEMANDE_DOSSIER && resultCode == RESULT_OK) {
+            photos.choisir(data?.data)
+            afficher()
+        }
+    }
+
+    private fun demanderStockage() {
+        if (Build.VERSION.SDK_INT in 23..28 &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), DEMANDE_STOCKAGE)
+        }
+    }
+
+    private fun remplirChoix() {
+        remplir(
+            findViewById(R.id.objectif_choix),
+            possibles.keys.map { it to getString(if (it == Objectif.ARRIERE) R.string.camera_arriere_court else R.string.camera_avant_court) },
+            reglages.objectif,
+        ) { regler(pourObjectif(it, reglages.qualite)) }
+        remplir(
+            findViewById(R.id.qualite_choix),
+            possibles[reglages.objectif].orEmpty().map { it to it.code },
+            reglages.qualite,
+        ) { regler(reglages.copy(qualite = it)) }
+        remplir(
+            findViewById(R.id.rotation_choix),
+            listOf(0, 90, 180, 270).map { it to "$it°" },
+            reglages.rotation,
+        ) { regler(reglages.copy(rotation = it)) }
+        remplir(
+            findViewById(R.id.miroir_choix),
+            listOf(false to getString(R.string.miroir_non), true to getString(R.string.miroir_oui)),
+            reglages.miroir,
+        ) { regler(reglages.copy(miroir = it)) }
+    }
+
+    private fun <T> remplir(
+        rangee: LinearLayout,
+        choix: List<Pair<T, String>>,
+        actuel: T,
+        choisir: (T) -> Unit,
+    ) {
+        rangee.removeAllViews()
+        choix.forEach { (valeur, texte) ->
+            val bouton = Button(this)
+            bouton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            bouton.text = texte
+            bouton.isAllCaps = false
+            bouton.setBackgroundResource(R.drawable.segment)
+            bouton.isSelected = valeur == actuel
+            bouton.setTextColor(resources.getColor(R.color.texte))
+            bouton.setOnClickListener { choisir(valeur) }
+            rangee.addView(bouton)
+        }
     }
 
     // --- Permission ---
@@ -216,6 +288,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, resultats: IntArray) {
         if (code == DEMANDE_CAMERA && visible && cameraAutorisee()) moteur.ouvrir(reglages)
+        if (code == DEMANDE_STOCKAGE) photos.dossier().mkdirs()
         afficher()
     }
 
@@ -257,11 +330,16 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         val video = etat.video
         val relie = connexion != null
         var couleur = R.color.discret
-        boutonObjectif.setText(reglages.objectif.nom)
-        boutonObjectif.isEnabled = possibles.size > 1
-        boutonQualite.text = getString(R.string.qualite, reglages.qualite.code)
-        boutonRotation.text = getString(R.string.rotation, reglages.rotation)
-        boutonMiroir.setText(if (reglages.miroir) R.string.miroir_actif else R.string.miroir_inactif)
+        remplirChoix()
+        boutonWebcam.isSelected = !modePhoto
+        boutonPhoto.isSelected = modePhoto
+        boutonWebcam.setBackgroundResource(R.drawable.segment)
+        boutonPhoto.setBackgroundResource(R.drawable.segment)
+        boutonWebcam.setTextColor(resources.getColor(R.color.texte))
+        boutonPhoto.setTextColor(resources.getColor(R.color.texte))
+        reglagesWebcam.visibility = if (modePhoto) View.GONE else View.VISIBLE
+        reglagesPhoto.visibility = if (modePhoto) View.VISIBLE else View.GONE
+        dossierPhoto.text = getString(R.string.dossier_personnel, photos.dossierAffiche())
         action.visibility = View.GONE
         texteEtat.text = when {
             !cameraAutorisee() -> {
@@ -282,11 +360,24 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
                 couleur = R.color.accent
                 getString(R.string.connecte)
             }
+            modePhoto && photos.enAttente() > 0 -> {
+                couleur = R.color.hors_ligne
+                aidePhoto.setText(R.string.aide_photo_hors_ligne)
+                aidePhoto.setTextColor(resources.getColor(R.color.attente_photo))
+                getString(R.string.photos_en_attente, photos.enAttente())
+            }
             !debogageActif() -> {
                 proposer(R.string.ouvrir_reglages, ::ouvrirReglagesDebogage)
                 getString(R.string.debogage_inactif)
             }
             else -> getString(R.string.attente)
+        }
+        if (modePhoto && relie) {
+            aidePhoto.setText(R.string.aide_photo)
+            aidePhoto.setTextColor(resources.getColor(R.color.discret))
+        } else if (modePhoto && photos.enAttente() == 0) {
+            aidePhoto.setText(R.string.aide_photo)
+            aidePhoto.setTextColor(resources.getColor(R.color.discret))
         }
         @Suppress("DEPRECATION")
         (temoin.background.mutate() as GradientDrawable).setColor(resources.getColor(couleur))
@@ -403,6 +494,8 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     private companion object {
         const val DEMANDE_CAMERA = 1
+        const val DEMANDE_STOCKAGE = 2
+        const val DEMANDE_DOSSIER = 3
         const val OBJECTIF = "objectif"
         const val QUALITE = "qualite"
         const val ROTATION = "rotation"
