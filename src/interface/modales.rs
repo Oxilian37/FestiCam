@@ -275,11 +275,7 @@ fn reglages_dossier(ui: &mut Ui, dossier: &mut Dossier, fichiers: &mut Option<Fi
                     ui.checkbox(&mut actif, "");
                     ui.add(egui::Label::new(style::titre(nom)).truncate());
                 });
-                if actif {
-                    dossier.reglage_mut(nom).actif = true;
-                } else {
-                    dossier.reglage_mut(nom).actif = false;
-                }
+                dossier.reglage_mut(nom).actif = actif;
                 if !actif {
                     ui.label(style::discret("Désactivé, sauté à la lecture"));
                     dossier.nettoyer_fichier(nom);
