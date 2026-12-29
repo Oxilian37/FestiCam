@@ -111,6 +111,7 @@ enum Suite {
 enum Demande {
     Importer,
     Retrouver { element: u64 },
+    DestinationPhotomaton,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,11 +168,22 @@ pub struct Interface {
     telephones_repris: BTreeSet<String>,
     historique: Vec<Instantane>,
     a_retablir: Vec<Instantane>,
+    photomatons: HashMap<String, (crate::photomaton::Surveillance, crate::photomaton::Etat)>,
+    photomaton_envoi: std::sync::mpsc::Sender<crate::photomaton::Evenement>,
+    photomaton_reception: Receiver<crate::photomaton::Evenement>,
+    telephones_presents: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    mise_a_jour: crate::mise_a_jour::Etat,
+    mise_a_jour_reception: Option<Receiver<crate::mise_a_jour::Etat>>,
+    dernier_tirage_photos: Option<Instant>,
+    photomatons_repris: bool,
+    tirage_photos: Option<Receiver<()>>,
 }
 
 impl Interface {
     pub fn nouvelle(ctx: &egui::Context, preferences: Preferences) -> Self {
         style::installer(ctx);
+        let (photomaton_envoi, photomaton_reception) = crate::photomaton::canal();
+        let telephones_presents = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         Self {
             document: Document::nouveau(Modele::default(), None),
             antenne: None,
@@ -198,6 +210,15 @@ impl Interface {
             telephones_repris: BTreeSet::new(),
             historique: Vec::new(),
             a_retablir: Vec::new(),
+            photomatons: HashMap::new(),
+            photomaton_envoi,
+            photomaton_reception,
+            telephones_presents,
+            mise_a_jour: crate::mise_a_jour::Etat::Indisponible,
+            mise_a_jour_reception: Some(crate::mise_a_jour::verifier()),
+            dernier_tirage_photos: None,
+            photomatons_repris: false,
+            tirage_photos: None,
         }
     }
 
@@ -392,6 +413,13 @@ impl Interface {
         }
         let ouvrir: Box<dyn FnOnce() -> Vec<PathBuf> + Send> = match &demande {
             Demande::Importer => return,
+            Demande::DestinationPhotomaton => Box::new(|| {
+                rfd::FileDialog::new()
+                    .set_title("Dossier sur l’ordinateur")
+                    .pick_folder()
+                    .into_iter()
+                    .collect()
+            }),
             Demande::Retrouver { element } => {
                 let Some(element) = self.element(*element) else { return };
                 let titre = format!("Retrouver « {} »", element.source.nom());
@@ -461,6 +489,11 @@ impl Interface {
         match demande {
             Demande::Importer => self.ajouter_sources(chemins),
             Demande::Retrouver { element } => self.retrouver(element, &premier),
+            Demande::DestinationPhotomaton => {
+                if let Some(Modale::AjoutPhotomaton { destination, .. }) = &mut self.modale {
+                    *destination = premier;
+                }
+            }
         }
     }
 
@@ -667,6 +700,11 @@ impl Interface {
             Suppression::Timeline(_) => {}
             Suppression::Fichier(chemin) => {
                 self.preferences.sources.retain(|s| Some(s) != chemin.as_ref());
+                if let Some(chemin) = &chemin
+                    && let Some(id) = self.photomaton_de(chemin).map(|fiche| fiche.id.clone())
+                {
+                    self.retirer_photomaton(&id);
+                }
             }
             Suppression::Camera(id) => {
                 if let Some(ajoutees) = &mut self.preferences.cameras_ajoutees {
@@ -930,6 +968,11 @@ impl Interface {
             antenne.document = document;
         }
         self.suivre_manuel();
+        let presents: Vec<String> =
+            self.publication.telephones.iter().map(|t| t.id.clone()).collect();
+        *self.telephones_presents.lock().unwrap() = presents;
+        self.reprendre_photomatons();
+        self.tirer_photos_usb();
         for evenement in std::mem::take(&mut self.publication.evenements) {
             if !self.annoncer_manuel(&evenement) {
                 self.annoncer(evenement);
@@ -1089,6 +1132,8 @@ impl Interface {
         self.suivre(publication);
         self.recevoir_fichiers();
         self.recevoir_imports();
+        self.suivre_photomaton();
+        self.suivre_mise_a_jour();
         self.vignettes.recevoir(ui.ctx());
         self.avancer_verification();
         self.raccourcis(ui);
@@ -1248,7 +1293,21 @@ impl Interface {
                 self.ouvrir_parametres();
             }
             ui.visuals_mut().button_frame = true;
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.commandes(ui));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.commandes(ui);
+                let libelle = self.mise_a_jour.libelle_bouton();
+                let bouton = if matches!(
+                    self.mise_a_jour,
+                    crate::mise_a_jour::Etat::Disponible { .. } | crate::mise_a_jour::Etat::Prete
+                ) {
+                    style::bouton_principal(libelle)
+                } else {
+                    egui::Button::new(libelle)
+                };
+                if ui.add(bouton).clicked() {
+                    self.modale = Some(Modale::MiseAJour);
+                }
+            });
         });
     }
 
@@ -1316,6 +1375,127 @@ impl Interface {
 
     pub fn demander_fermeture(&mut self) {
         self.demander(Suite::Quitter);
+    }
+
+    pub(super) fn choisir_destination_photomaton(&mut self) {
+        self.choisir_fichiers(Demande::DestinationPhotomaton);
+    }
+
+    fn reprendre_photomatons(&mut self) {
+        if self.photomatons_repris {
+            return;
+        }
+        self.photomatons_repris = true;
+        let presents = self.telephones_presents.lock().unwrap().clone();
+        let fiches = self.preferences.photomatons.clone();
+        for fiche in fiches {
+            if presents.iter().any(|id| id == &fiche.telephone) {
+                self.demarrer_photomaton(fiche);
+            }
+        }
+    }
+
+    pub(super) fn demarrer_photomaton(&mut self, fiche: crate::photomaton::Fiche) {
+        if self.photomatons.contains_key(&fiche.id) {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&fiche.destination);
+        let presents = self.telephones_presents.clone();
+        let surveillance = crate::photomaton::Surveillance::lancer(
+            fiche.clone(),
+            std::sync::Arc::new(move || presents.lock().unwrap().clone()),
+            self.photomaton_envoi.clone(),
+        );
+        self.photomatons.insert(
+            fiche.id.clone(),
+            (surveillance, crate::photomaton::Etat { actif: true, recus: 0, message: None }),
+        );
+        if !self.preferences.photomatons.iter().any(|f| f.id == fiche.id) {
+            self.preferences.photomatons.push(fiche);
+        }
+    }
+
+    pub(super) fn arreter_photomaton(&mut self, id: &str) {
+        if let Some((surveillance, etat)) = self.photomatons.get_mut(id) {
+            surveillance.arreter();
+            etat.actif = false;
+        }
+        self.photomatons.remove(id);
+    }
+
+    fn suivre_photomaton(&mut self) {
+        while let Ok(evenement) = self.photomaton_reception.try_recv() {
+            match evenement {
+                crate::photomaton::Evenement::Fichier { id } => {
+                    if let Some((_, etat)) = self.photomatons.get_mut(&id) {
+                        etat.recus += 1;
+                    }
+                    if let Some(fiche) = self.preferences.photomatons.iter().find(|f| f.id == id) {
+                        self.vignettes.oublier(&fiche.destination);
+                    }
+                }
+                crate::photomaton::Evenement::Arrete { id, raison } => {
+                    self.photomatons.remove(&id);
+                    self.message(raison, None);
+                }
+            }
+        }
+    }
+
+    fn suivre_mise_a_jour(&mut self) {
+        if let Some(reception) = &self.mise_a_jour_reception
+            && let Ok(etat) = reception.try_recv()
+        {
+            self.mise_a_jour = etat;
+            self.mise_a_jour_reception = None;
+        }
+    }
+
+    fn tirer_photos_usb(&mut self) {
+        if let Some(reception) = &self.tirage_photos
+            && reception.try_recv().is_ok()
+        {
+            self.tirage_photos = None;
+        }
+        if self.tirage_photos.is_some() {
+            return;
+        }
+        let maintenant = Instant::now();
+        if self
+            .dernier_tirage_photos
+            .is_some_and(|dernier| maintenant.duration_since(dernier) < Duration::from_secs(3))
+        {
+            return;
+        }
+        self.dernier_tirage_photos = Some(maintenant);
+        let telephones = self.publication.telephones.clone();
+        if telephones.is_empty() {
+            return;
+        }
+        let (envoi, reception) = channel();
+        std::thread::spawn(move || {
+            for telephone in telephones {
+                let _ = crate::photomaton::tirer_photos(&telephone);
+            }
+            let _ = envoi.send(());
+        });
+        self.tirage_photos = Some(reception);
+    }
+
+    pub(super) fn etat_photomaton(&self, id: &str) -> crate::photomaton::Etat {
+        self.photomatons.get(id).map(|(_, etat)| etat.clone()).unwrap_or_default()
+    }
+
+    pub(super) fn photomaton_de(
+        &self,
+        chemin: &std::path::Path,
+    ) -> Option<&crate::photomaton::Fiche> {
+        self.preferences.photomatons.iter().find(|f| f.destination == chemin)
+    }
+
+    pub(super) fn retirer_photomaton(&mut self, id: &str) {
+        self.arreter_photomaton(id);
+        self.preferences.photomatons.retain(|f| f.id != id);
     }
 }
 

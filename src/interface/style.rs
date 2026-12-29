@@ -23,10 +23,12 @@ pub enum Groupe {
     Images,
     Videos,
     Dossiers,
+    Photomaton,
 }
 
 impl Groupe {
-    pub const TOUS: [Self; 4] = [Self::Cameras, Self::Images, Self::Videos, Self::Dossiers];
+    pub const TOUS: [Self; 5] =
+        [Self::Cameras, Self::Images, Self::Videos, Self::Dossiers, Self::Photomaton];
 
     pub fn nom(self) -> &'static str {
         match self {
@@ -34,6 +36,7 @@ impl Groupe {
             Self::Images => "Images",
             Self::Videos => "Vidéos",
             Self::Dossiers => "Dossiers",
+            Self::Photomaton => "Photomaton",
         }
     }
 }
@@ -150,7 +153,7 @@ pub fn pictogramme(peintre: &egui::Painter, groupe: Groupe, centre: Pos2, echell
             cadre(p(3.0, 4.0), p(33.0, 20.0));
             triangle(peintre, p(18.3, 12.0), 7.0 * echelle, TEXTE_2);
         }
-        Groupe::Dossiers => {
+        Groupe::Dossiers | Groupe::Photomaton => {
             ligne(
                 &[
                     (4.0, 6.0),
@@ -165,6 +168,78 @@ pub fn pictogramme(peintre: &egui::Painter, groupe: Groupe, centre: Pos2, echell
             );
         }
     }
+}
+
+/// Carte de choix, avec un petit badge à gauche (CAM, TEL, MOD).
+pub fn carte_choix_badge(
+    ui: &mut Ui,
+    choisi: bool,
+    badge: Option<&str>,
+    titre: &str,
+    detail: &str,
+) -> egui::Response {
+    let largeur = ui.available_width();
+    let (cadre, reponse) = ui.allocate_exact_size(vec2(largeur, 52.0), egui::Sense::click());
+    let fond = if choisi { REMPLI } else { RELIEF };
+    let bord = if choisi { ACCENT } else { TRAIT };
+    ui.painter().rect_filled(cadre, 0.0, fond);
+    ui.painter().rect_stroke(cadre, 0.0, Stroke::new(1.0, bord), egui::StrokeKind::Inside);
+    let mut x = 12.0;
+    if let Some(badge) = badge {
+        let pastille =
+            Rect::from_center_size(cadre.left_center() + vec2(28.0, 0.0), vec2(32.0, 22.0));
+        ui.painter().rect_filled(pastille, 0.0, REMPLI);
+        ui.painter().rect_stroke(pastille, 0.0, Stroke::new(1.0, TRAIT), egui::StrokeKind::Inside);
+        ui.painter().text(
+            pastille.center(),
+            egui::Align2::CENTER_CENTER,
+            badge,
+            gras(10.0),
+            TEXTE_2,
+        );
+        x = 52.0;
+    }
+    ui.painter().text(
+        cadre.left_center() + vec2(x, -8.0),
+        egui::Align2::LEFT_CENTER,
+        titre,
+        gras(13.0),
+        TEXTE,
+    );
+    ui.painter().text(
+        cadre.left_center() + vec2(x, 10.0),
+        egui::Align2::LEFT_CENTER,
+        detail,
+        normal(11.5),
+        TEXTE_2,
+    );
+    reponse
+}
+
+/// Rangée de choix exclusifs, le choix actif en bleu.
+pub fn segments(ui: &mut Ui, choix: &[&str], actuel: usize) -> Option<usize> {
+    let mut pris = None;
+    let largeur = ui.available_width();
+    let n = choix.len().max(1) as f32;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (rang, texte) in choix.iter().enumerate() {
+            let actif = rang == actuel;
+            let bouton = egui::Button::new(egui::RichText::new(*texte).color(if actif {
+                Color32::WHITE
+            } else {
+                TEXTE
+            }))
+            .fill(if actif { ACCENT } else { RELIEF })
+            .stroke(Stroke::new(1.0, if actif { ACCENT } else { TRAIT }))
+            .corner_radius(0.0)
+            .min_size(vec2((largeur / n).max(48.0), 26.0));
+            if ui.add(bouton).clicked() {
+                pris = Some(rang);
+            }
+        }
+    });
+    pris
 }
 
 /// Triangle de lecture.

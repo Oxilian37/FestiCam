@@ -121,16 +121,16 @@ impl Interface {
         peintre.rect_stroke(boite, 0.0, Stroke::new(1.0, bord), StrokeKind::Inside);
         peintre.text(boite.center(), Align2::CENTER_CENTER, "+", style::normal(28.0), style::TEXTE);
         if reponse.clicked() {
-            if self.groupe == Groupe::Cameras {
-                self.modale = Some(Modale::AjoutCamera { choisie: None });
-            } else {
-                self.importer();
+            match self.groupe {
+                Groupe::Cameras => self.modale = Some(Modale::AjoutCamera { choisie: None }),
+                Groupe::Photomaton => self.ouvrir_ajout_photomaton(),
+                _ => self.importer(),
             }
         }
-        let survol = if self.groupe == Groupe::Cameras {
-            "Choisir une caméra trouvée"
-        } else {
-            "Importer"
+        let survol = match self.groupe {
+            Groupe::Cameras => "Choisir une caméra trouvée",
+            Groupe::Photomaton => "Ajouter un Photomaton",
+            _ => "Importer",
         };
         reponse.on_hover_text(survol);
     }
@@ -162,10 +162,28 @@ impl Interface {
                     }
                 })
                 .collect()
+        } else if self.groupe == Groupe::Photomaton {
+            self.preferences
+                .photomatons
+                .iter()
+                .map(|fiche| {
+                    let etat = self.etat_photomaton(&fiche.id);
+                    let detail = if etat.actif { "Surveillance".into() } else { "Arrêté".into() };
+                    Tuile {
+                        nom: fiche.nom.clone(),
+                        detail,
+                        survol: fiche.destination.display().to_string(),
+                        source: bibliotheque::source(&fiche.destination),
+                        texture: None,
+                        illisible: false,
+                    }
+                })
+                .collect()
         } else {
             let sources: &[PathBuf] = &self.preferences.sources;
             sources
                 .iter()
+                .filter(|chemin| self.photomaton_de(chemin).is_none())
                 .map(|chemin| (chemin, bibliotheque::source(chemin)))
                 .filter(|(_, source)| groupe(source) == self.groupe)
                 .map(|(chemin, source)| Tuile {
@@ -248,7 +266,15 @@ impl Interface {
         if reponse.double_clicked() {
             match &tuile.source {
                 Source::Camera { identifiant, .. } => self.ouvrir_camera(identifiant.clone()),
-                source => self.ouvrir_source_bibliotheque(source.clone()),
+                source => {
+                    if let Some(chemin) = source.chemin()
+                        && let Some(fiche) = self.photomaton_de(chemin)
+                    {
+                        self.modale = Some(Modale::Photomaton { id: fiche.id.clone() });
+                    } else {
+                        self.ouvrir_source_bibliotheque(source.clone());
+                    }
+                }
             }
         }
         reponse.context_menu(|ui| {
@@ -261,6 +287,12 @@ impl Interface {
                 source => {
                     if ui.button("Propriétés").clicked() {
                         self.ouvrir_source_bibliotheque(source.clone());
+                    }
+                    if let Some(chemin) = source.chemin()
+                        && let Some(fiche) = self.photomaton_de(chemin)
+                        && ui.button("Surveillance").clicked()
+                    {
+                        self.modale = Some(Modale::Photomaton { id: fiche.id.clone() });
                     }
                 }
             }
