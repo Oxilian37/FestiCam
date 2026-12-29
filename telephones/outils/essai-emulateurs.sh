@@ -94,16 +94,53 @@ echo "== Réglages demandés par l'ordinateur"
 verifier reglages --secondes 8 --parcours
 
 echo "== Réglages touchés sur le téléphone"
+# Android 5.0 remplace le signe degré par « ? » dans le dump uiautomator.
+cadre_de() {
+  local xml=$1 attribut=$2
+  printf '%s' "$xml" | tr '>' '\n' | grep -F "$attribut" \
+    | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -1
+}
+# Le dump peut être en portrait alors que « input tap » attend l'écran tourné.
+toucher_vers_ecran() {
+  local serie=$1 x=$2 y=$3 rotation largeur hauteur racine_l racine_h
+  rotation=$(timeout 10 adb -s "$serie" shell dumpsys window displays | tr -d '\r' \
+    | sed -n 's/.*mDisplayRotation=ROTATION_\([0-9]*\).*/\1/p' | head -1) || true
+  [ -n "$rotation" ] || rotation=$(timeout 10 adb -s "$serie" shell dumpsys window | tr -d '\r' \
+    | sed -n 's/.*mRotation=\([0-3]\).*/\1/p' | head -1) || true
+  case "$rotation" in
+    90) rotation=1 ;;
+    180) rotation=2 ;;
+    270) rotation=3 ;;
+  esac
+  read -r largeur hauteur <<<"$(timeout 10 adb -s "$serie" shell wm size | tr -d '\r' \
+    | sed -n 's/.*size: \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)"
+  read -r racine_l racine_h <<<"$(printf '%s' "$4" | tr '>' '\n' \
+    | sed -n 's/.*bounds="\[0,0\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2/p' | head -1)"
+  if [ "$racine_l" = "$largeur" ] && [ "$racine_h" = "$hauteur" ]; then
+    case "$rotation" in
+      1) echo "$y $((largeur - x))" ;;
+      2) echo "$((largeur - x)) $((hauteur - y))" ;;
+      3) echo "$((hauteur - y)) $x" ;;
+      *) echo "$x $y" ;;
+    esac
+  else
+    echo "$x $y"
+  fi
+}
 # Touche l'élément de l'écran dont un attribut a cette valeur.
 toucher() {
-  local serie=$1 attribut=$2 cadre
+  local serie=$1 attribut=$2 xml cadre x y
   for _ in 1 2 3 4 5; do
     timeout 30 adb -s "$serie" shell uiautomator dump /data/local/tmp/ecran.xml >/dev/null 2>&1 || true
-    cadre=$(timeout 10 adb -s "$serie" shell cat /data/local/tmp/ecran.xml | tr '>' '\n' | grep -F "$attribut" \
-      | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -1) || true
+    xml=$(timeout 10 adb -s "$serie" shell cat /data/local/tmp/ecran.xml | tr -d '\r') || true
+    cadre=$(cadre_de "$xml" "$attribut") || true
+    if [ -z "$cadre" ] && [[ "$attribut" == *°* ]]; then
+      cadre=$(cadre_de "$xml" "${attribut//°/?}") || true
+    fi
     if [ -n "$cadre" ]; then
       read -r gauche haut droite bas <<<"$cadre"
-      adb -s "$serie" shell input tap $(((gauche + droite) / 2)) $(((haut + bas) / 2))
+      read -r x y <<<"$(toucher_vers_ecran "$serie" $(((gauche + droite) / 2)) $(((haut + bas) / 2)) "$xml")"
+      adb -s "$serie" shell input tap "$x" "$y"
       return
     fi
     sleep 1
