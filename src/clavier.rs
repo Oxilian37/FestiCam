@@ -54,7 +54,7 @@ impl Raccourci {
     pub fn reserve(&self) -> bool {
         let Some(touche) = Key::from_name(&self.touche) else { return true };
         if self.ctrl && !self.alt {
-            return [Key::N, Key::O, Key::S, Key::A, Key::C, Key::V, Key::X, Key::Z]
+            return [Key::N, Key::O, Key::S, Key::A, Key::C, Key::V, Key::X, Key::Z, Key::Y]
                 .contains(&touche);
         }
         [Key::Escape, Key::Space, Key::Delete, Key::Backspace, Key::Tab, Key::Enter]

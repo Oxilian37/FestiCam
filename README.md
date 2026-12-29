@@ -29,8 +29,9 @@ FestiCam apparaît ensuite dans le menu des applications.
 1. Brancher le projecteur en écran étendu, pas en miroir.
 2. Dans chaque catégorie, la tuile « + » ajoute une caméra trouvée, ou importe des images, des vidéos ou des dossiers. Glisser ensuite une vignette sur la timeline.
 3. « Webcam téléphone » relie un téléphone Android, règle l'objectif, la qualité, la rotation et le miroir, et propose la mise à jour de FestiCam Caméra. Ces réglages sont retenus et redonnés au téléphone quand il revient.
-4. Régler la durée en tirant le bord d'un élément, et la transition en cliquant dessus.
-5. Cliquer sur « Diffuser » et choisir l'écran. Échap arrête la diffusion.
+4. Régler la durée en tirant le bord d'un élément, et la transition en cliquant dessus. Un double-clic ouvre les réglages. Suppr demande confirmation. Ctrl+Z annule, Ctrl+Y rétablit.
+5. Dans un dossier, chaque média peut être désactivé, avoir sa durée, et une vidéo peut être lue en entier ou reprise où elle s'était arrêtée.
+6. Cliquer sur « Diffuser » et choisir l'écran. Échap arrête la diffusion. Un clic hors d'une fenêtre de réglage la ferme.
 
 « Sauvegarder » demande le nom du modèle, puis le range dans le dossier de FestiCam. « Ouvrir » montre la liste des modèles déjà rangés là.
 

@@ -89,8 +89,13 @@ fn video(nom: &str, duree: f64) -> Element {
 }
 
 fn dossier(nom: &str, intervalle: f64, duree: f64) -> Element {
-    let dossier =
-        Dossier { chemin: nom.into(), intervalle, ordre: Ordre::Nom, fichiers: BTreeMap::new() };
+    let dossier = Dossier {
+        chemin: nom.into(),
+        intervalle,
+        ordre: Ordre::Nom,
+        lecture_video: Default::default(),
+        fichiers: BTreeMap::new(),
+    };
     element(Source::Dossier(dossier), duree)
 }
 
@@ -188,7 +193,9 @@ fn video_plus_courte_passe_au_suivant_et_plus_longue_est_coupee() {
 fn dossier_defile_selon_l_intervalle_et_les_reglages_individuels() {
     let mut element = dossier("d", 3.0, 10.0);
     let Source::Dossier(reglages) = &mut element.source else { unreachable!() };
-    reglages.fichiers.insert("b.png".into(), ReglageFichier { duree: Some(5.0) });
+    reglages
+        .fichiers
+        .insert("b.png".into(), ReglageFichier { duree: Some(5.0), ..Default::default() });
     let mut banc = Banc::nouveau(vec![element, image("fin.png", 2.0)]);
     banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png"]);
     let vu = banc.derouler(11.9);
@@ -470,14 +477,65 @@ fn dossier_seul_dans_le_modele_continue_aussi() {
 }
 
 #[test]
-fn video_de_dossier_reprend_au_milieu() {
+fn video_de_dossier_repart_du_debut_par_defaut() {
     let mut banc = Banc::nouveau(vec![dossier("d", 10.0, 4.0), image("fin.png", 1.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["v.mp4", "b.png"]);
+    banc.monde.durees_video.insert("v.mp4".into(), 7.0);
+    banc.derouler(5.5);
+    let vue = banc.lecteur.composition().principale.unwrap();
+    assert!(vue.depart < 0.1, "la vidéo entière recommence : {}", vue.depart);
+    assert_eq!(banc.noms(3.0), ["v.mp4"]);
+}
+
+#[test]
+fn video_de_dossier_reprend_au_milieu_si_demande() {
+    let mut element = dossier("d", 10.0, 4.0);
+    let Source::Dossier(reglages) = &mut element.source else { unreachable!() };
+    reglages.lecture_video = crate::modele::LectureVideo::Reprise;
+    let mut banc = Banc::nouveau(vec![element, image("fin.png", 1.0)]);
     banc.monde.dossiers.insert("d".into(), vec!["v.mp4", "b.png"]);
     banc.monde.durees_video.insert("v.mp4".into(), 7.0);
     banc.derouler(5.5);
     let vue = banc.lecteur.composition().principale.unwrap();
     assert!((vue.depart - 4.0).abs() < 0.1, "{}", vue.depart);
     assert_eq!(banc.noms(3.0), ["v.mp4", "b.png"]);
+}
+
+#[test]
+fn media_desactive_d_un_dossier_est_saute() {
+    let mut element = dossier("d", 2.0, 6.0);
+    let Source::Dossier(reglages) = &mut element.source else { unreachable!() };
+    reglages.reglage_mut("b.png").actif = false;
+    let mut banc = Banc::nouveau(vec![element, image("fin.png", 1.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png"]);
+    assert_eq!(banc.noms(6.5), ["a.png", "c.png", "a.png", "fin.png"]);
+}
+
+#[test]
+fn video_de_dossier_peut_garder_sa_duree_reelle() {
+    let mut element = dossier("d", 3.0, 12.0);
+    let Source::Dossier(reglages) = &mut element.source else { unreachable!() };
+    reglages.reglage_mut("v.mp4").duree_reelle = true;
+    let mut banc = Banc::nouveau(vec![element]);
+    banc.monde.dossiers.insert("d".into(), vec!["v.mp4", "z.png"]);
+    banc.monde.durees_video.insert("v.mp4".into(), 5.0);
+    let vu = banc.derouler(8.0);
+    assert_eq!(vu, suite(&[("v.mp4", 5.0), ("z.png", 3.0)]));
+}
+
+#[test]
+fn dossier_sans_media_actif_est_saute() {
+    let mut element = dossier("d", 2.0, 6.0);
+    let Source::Dossier(reglages) = &mut element.source else { unreachable!() };
+    reglages.reglage_mut("a.png").actif = false;
+    let id = element.id;
+    let mut banc = Banc::nouveau(vec![element, image("fin.png", 2.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["a.png"]);
+    assert_eq!(banc.noms(3.0), ["fin.png"]);
+    assert_eq!(
+        banc.lecteur.evenements(),
+        [Evenement::Saute { element: id, raison: "aucun média activé dans le dossier".into() }]
+    );
 }
 
 #[test]

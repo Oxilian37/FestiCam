@@ -11,9 +11,9 @@ use crate::modele::{
     DUREE_TRANSITION_MAX, DUREE_TRANSITION_MIN, Element, Source, Transition, borner_duree,
 };
 
-pub const HAUTEUR: f32 = 168.0;
+pub const HAUTEUR: f32 = 204.0;
 const HAUTEUR_CLIP: f32 = 58.0;
-const HAUTEUR_REGLE: f32 = 20.0;
+const HAUTEUR_REGLE: f32 = 34.0;
 const LARGEUR_MIN: f32 = 74.0;
 const LARGEUR_TRANSITION: f32 = 104.0;
 const ECART: f32 = 4.0;
@@ -131,8 +131,17 @@ impl Interface {
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(piste.with_max_x(zone.right() - 10.0)),
             |ui| {
+                ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                    floating: false,
+                    bar_width: 12.0,
+                    handle_min_length: 36.0,
+                    bar_inner_margin: 4.0,
+                    bar_outer_margin: 2.0,
+                    ..ui.spacing().scroll
+                };
                 egui::ScrollArea::horizontal()
                     .auto_shrink(false)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: egui::scroll_area::DragScroll::Never,
                         ..Default::default()
@@ -183,8 +192,8 @@ impl Interface {
         } else if let Some((rang, temps)) = self.canal().and_then(|canal| canal.position) {
             let x = origine + echelle.x(rang, temps);
             let trait_ = Stroke::new(1.5, style::ACCENT);
-            ui.painter().vline(x, cadre.top()..=haut + HAUTEUR_CLIP, trait_);
-            style::triangle_bas(ui.painter(), pos2(x, cadre.top() + 4.0), style::ACCENT);
+            ui.painter().vline(x, cadre.top() + 16.0..=haut + HAUTEUR_CLIP, trait_);
+            style::triangle_bas(ui.painter(), pos2(x, cadre.top() + 18.0), style::ACCENT);
         }
     }
 
@@ -216,13 +225,13 @@ impl Interface {
                 libre = x + 44.0;
                 let x = cadre.left() + x;
                 let trait_ = Stroke::new(1.0, style::TRAIT);
-                ui.painter().vline(x, cadre.top() + 12.0..=zone.bottom(), trait_);
+                ui.painter().vline(x, cadre.top() + 18.0..=zone.bottom(), trait_);
                 ui.painter().text(
-                    pos2(x + 3.0, cadre.top() + 1.0),
+                    pos2(x + 4.0, cadre.top() + 2.0),
                     Align2::LEFT_TOP,
                     style::horloge(instant),
-                    style::normal(10.5),
-                    style::TEXTE_2,
+                    style::normal(12.5),
+                    style::TEXTE,
                 );
             }
         }
@@ -310,7 +319,7 @@ impl Interface {
                     self.ouvrir_proprietes(element.id);
                 }
                 if ui.button("Supprimer").clicked() {
-                    self.supprimer(element.id);
+                    self.demander_suppression_timeline(element.id);
                 }
             });
         }
@@ -329,6 +338,7 @@ impl Interface {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if reponse.drag_started() {
+            self.memoriser();
             self.selection = Some(element.id);
             self.etirement = Some(Etirement { element: element.id, echelle: pixels });
         }
@@ -340,6 +350,9 @@ impl Interface {
             let ajout = f64::from(reponse.drag_delta().x * cote / vitesse);
             if let Some(element) = self.element_mut(element.id) {
                 element.duree = borner_duree(element.duree + ajout);
+                if matches!(element.source, crate::modele::Source::Dossier(_)) {
+                    element.duree_propre = true;
+                }
             }
             let duree = self.element(element.id).map_or(0.0, |e| e.duree);
             reponse.show_tooltip_text(style::duree(duree));
@@ -382,6 +395,8 @@ impl Interface {
             // Suppr viserait sinon un élément choisi plus tôt, loin de ce menu.
             self.selection = None;
         }
+        let avant = self.instantane();
+        let avant_transition = self.element(element.id).map(|e| (e.transition, e.duree_transition));
         egui::Popup::menu(&reponse)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
@@ -415,6 +430,20 @@ impl Interface {
                     }
                 });
             });
+        let apres = self.element(element.id).map(|e| (e.transition, e.duree_transition));
+        if avant_transition != apres {
+            let cle = egui::Id::unique(("transition-historique", element.id));
+            let deja = ui.ctx().data(|d| d.get_temp::<bool>(cle).unwrap_or(false));
+            if !deja {
+                if !self.verrouille() {
+                    self.memoriser_instantane(avant);
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(cle, true));
+            }
+        } else if !egui::Popup::is_any_open(ui.ctx()) {
+            let cle = egui::Id::unique(("transition-historique", element.id));
+            ui.ctx().data_mut(|d| d.remove::<bool>(cle));
+        }
     }
 
     /// Repère d'insertion, puis dépôt de ce que l'on fait glisser.
