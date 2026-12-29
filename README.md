@@ -4,13 +4,12 @@ FestiCam compose des modèles (caméras, images, vidéos, dossiers) sur une time
 
 ## Télécharger
 
-Chaque push sur GitHub fabrique les fichiers d'installation :
+Les fichiers d'installation sont dans les [publications GitHub](https://github.com/Oxilian37/FestiCam/releases) :
 
-1. Ouvrir l'onglet [Actions](https://github.com/Oxilian37/FestiCam/actions/workflows/compilation.yml), connecté à GitHub.
-2. Cliquer sur la dernière exécution verte.
-3. En bas de la page, dans « Artifacts », prendre le fichier voulu :
-   - Windows : `FestiCam-Installateur.exe`
-   - Linux : `festicam_<version>_amd64.deb`
+- Windows : `FestiCam-Installateur.exe`
+- Linux : `festicam_<version>_amd64.deb`
+
+Une publication est créée automatiquement quand le numéro de version de `Cargo.toml` change sur `main`.
 
 ## Installer
 

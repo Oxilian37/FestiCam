@@ -174,6 +174,8 @@ pub struct Interface {
     telephones_presents: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     mise_a_jour: crate::mise_a_jour::Etat,
     mise_a_jour_reception: Option<Receiver<crate::mise_a_jour::Etat>>,
+    /// Installateur à lancer juste avant de quitter, après « Redémarrer pour installer ».
+    installateur_mise_a_jour: Option<PathBuf>,
     dernier_tirage_photos: Option<Instant>,
     photomatons_repris: bool,
     tirage_photos: Option<Receiver<()>>,
@@ -216,6 +218,7 @@ impl Interface {
             telephones_presents,
             mise_a_jour: crate::mise_a_jour::Etat::Indisponible,
             mise_a_jour_reception: Some(crate::mise_a_jour::verifier()),
+            installateur_mise_a_jour: None,
             dernier_tirage_photos: None,
             photomatons_repris: false,
             tirage_photos: None,
@@ -291,7 +294,15 @@ impl Interface {
                     self.montrer(antenne.document.clone());
                 }
             }
-            Suite::Quitter => self.actions.push(Action::Quitter),
+            Suite::Quitter => {
+                if let Some(chemin) = self.installateur_mise_a_jour.take()
+                    && let Err(erreur) = crate::mise_a_jour::lancer_installateur(&chemin)
+                {
+                    self.message(&erreur, None);
+                    return;
+                }
+                self.actions.push(Action::Quitter);
+            }
         }
     }
 
@@ -1134,6 +1145,9 @@ impl Interface {
         self.recevoir_imports();
         self.suivre_photomaton();
         self.suivre_mise_a_jour();
+        if self.mise_a_jour_reception.is_some() {
+            ui.ctx().request_repaint();
+        }
         self.vignettes.recevoir(ui.ctx());
         self.avancer_verification();
         self.raccourcis(ui);
@@ -1298,14 +1312,15 @@ impl Interface {
                 let libelle = self.mise_a_jour.libelle_bouton();
                 let bouton = if matches!(
                     self.mise_a_jour,
-                    crate::mise_a_jour::Etat::Disponible { .. } | crate::mise_a_jour::Etat::Prete
+                    crate::mise_a_jour::Etat::Disponible { .. }
+                        | crate::mise_a_jour::Etat::Prete { .. }
                 ) {
                     style::bouton_principal(libelle)
                 } else {
                     egui::Button::new(libelle)
                 };
                 if ui.add(bouton).clicked() {
-                    self.modale = Some(Modale::MiseAJour);
+                    self.ouvrir_mise_a_jour();
                 }
             });
         });
@@ -1443,12 +1458,62 @@ impl Interface {
     }
 
     fn suivre_mise_a_jour(&mut self) {
-        if let Some(reception) = &self.mise_a_jour_reception
-            && let Ok(etat) = reception.try_recv()
-        {
-            self.mise_a_jour = etat;
-            self.mise_a_jour_reception = None;
+        let Some(reception) = &self.mise_a_jour_reception else { return };
+        loop {
+            match reception.try_recv() {
+                Ok(etat) => self.mise_a_jour = etat,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.mise_a_jour_reception = None;
+                    break;
+                }
+            }
         }
+    }
+
+    pub(super) fn ouvrir_mise_a_jour(&mut self) {
+        self.modale = Some(modales::Modale::MiseAJour);
+        match &self.mise_a_jour {
+            crate::mise_a_jour::Etat::Disponible { fichier, url, .. } => {
+                self.demarrer_telechargement(fichier.clone(), url.clone());
+            }
+            crate::mise_a_jour::Etat::Prete { .. } => self.redemarrer_pour_installer(),
+            crate::mise_a_jour::Etat::AJour | crate::mise_a_jour::Etat::Indisponible
+                if self.mise_a_jour_reception.is_none() =>
+            {
+                self.mise_a_jour_reception = Some(crate::mise_a_jour::verifier());
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn agir_mise_a_jour(&mut self) {
+        match self.mise_a_jour.clone() {
+            crate::mise_a_jour::Etat::Disponible { fichier, url, .. } => {
+                self.demarrer_telechargement(fichier, url);
+            }
+            crate::mise_a_jour::Etat::Prete { .. } => self.redemarrer_pour_installer(),
+            crate::mise_a_jour::Etat::AJour | crate::mise_a_jour::Etat::Indisponible
+                if self.mise_a_jour_reception.is_none() =>
+            {
+                self.mise_a_jour_reception = Some(crate::mise_a_jour::verifier());
+            }
+            _ => {}
+        }
+    }
+
+    fn demarrer_telechargement(&mut self, fichier: String, url: String) {
+        if self.mise_a_jour_reception.is_some() {
+            return;
+        }
+        self.mise_a_jour = crate::mise_a_jour::Etat::Telechargement { pourcent: 0 };
+        self.mise_a_jour_reception = Some(crate::mise_a_jour::telecharger(fichier, url));
+    }
+
+    fn redemarrer_pour_installer(&mut self) {
+        let crate::mise_a_jour::Etat::Prete { chemin } = &self.mise_a_jour else { return };
+        self.installateur_mise_a_jour = Some(chemin.clone());
+        self.demander(Suite::Quitter);
     }
 
     fn tirer_photos_usb(&mut self) {
