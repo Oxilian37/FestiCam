@@ -398,106 +398,166 @@ impl Interface {
                 (fichier.clone(), texture)
             })
             .collect();
-        egui::ScrollArea::vertical().max_height(280.0).id_salt("fichiers").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for (fichier, texture) in &apercus {
-                    ui.push_id(&fichier.nom, |ui| {
-                        egui::Frame::new()
-                            .fill(style::RELIEF)
-                            .stroke(egui::Stroke::new(1.0, style::TRAIT))
-                            .corner_radius(0)
-                            .inner_margin(8)
-                            .show(ui, |ui| {
-                                ui.set_width(168.0);
-                                let (cadre, _) =
-                                    ui.allocate_exact_size(vec2(168.0, 72.0), egui::Sense::hover());
-                                ui.painter().rect_filled(cadre, 0.0, egui::Color32::BLACK);
-                                match texture {
-                                    Some(image) => style::image_entiere(
-                                        ui.painter(),
-                                        image.texture,
-                                        image.taille,
-                                        cadre.shrink(1.0),
-                                    ),
-                                    None => {
-                                        ui.painter().text(
-                                            cadre.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            if fichier.video { "▶ vidéo" } else { "…" },
-                                            style::normal(12.0),
-                                            style::TEXTE,
-                                        );
-                                    }
-                                }
-                                let mut actif = dossier.fichier_actif(&fichier.nom);
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut actif, "");
-                                    ui.add(egui::Label::new(style::titre(&fichier.nom)).truncate())
-                                        .on_hover_text(fichier.chemin.display().to_string());
-                                });
-                                dossier.reglage_mut(&fichier.nom).actif = actif;
-                                if !actif {
-                                    ui.label(style::discret("Désactivé, sauté à la lecture"));
-                                    dossier.nettoyer_fichier(&fichier.nom);
-                                    return;
-                                }
-                                let propre =
-                                    dossier.fichiers.get(&fichier.nom).and_then(|r| r.duree);
-                                let mut coche = propre.is_some();
-                                ui.checkbox(&mut coche, "Durée propre");
-                                match (coche, propre) {
-                                    (true, duree) => {
-                                        let mut duree = duree.unwrap_or(dossier.intervalle);
-                                        secondes(ui, &mut duree);
-                                        let reglage = dossier.reglage_mut(&fichier.nom);
-                                        reglage.duree = Some(duree);
-                                        reglage.duree_reelle = false;
-                                    }
-                                    (false, _) => {
-                                        dossier.reglage_mut(&fichier.nom).duree = None;
-                                        if fichier.video {
-                                            let mut reelle = dossier
-                                                .fichiers
-                                                .get(&fichier.nom)
-                                                .is_some_and(|r| r.duree_reelle);
-                                            ui.checkbox(&mut reelle, "Durée réelle");
-                                            dossier.reglage_mut(&fichier.nom).duree_reelle = reelle;
-                                            if !reelle {
-                                                ui.label(style::discret("Intervalle du dossier"));
-                                            }
-                                        } else {
-                                            ui.label(style::discret("Intervalle du dossier"));
-                                        }
-                                    }
-                                }
-                                if fichier.video {
-                                    let actuel = dossier
-                                        .fichiers
-                                        .get(&fichier.nom)
-                                        .and_then(|r| r.lecture_video);
-                                    let mut perso = actuel.is_some();
-                                    ui.checkbox(&mut perso, "Choix propre");
-                                    let mut choix = actuel.unwrap_or(dossier.lecture_video);
-                                    if perso {
-                                        liste(
-                                            ui,
-                                            "lecture-fichier",
-                                            &mut choix,
-                                            &LectureVideo::TOUTES.map(|l| (l, l.nom().to_string())),
-                                        );
-                                    } else {
-                                        ui.label(style::discret(dossier.lecture_video.nom()));
-                                    }
-                                    dossier.reglage_mut(&fichier.nom).lecture_video =
-                                        perso.then_some(choix);
-                                }
-                                dossier.nettoyer_fichier(&fichier.nom);
+        // `horizontal_wrapped` n'enveloppe pas les `Frame` : trop de médias élargissaient
+        // la modale vers la droite au lieu de passer à la ligne et de défiler verticalement.
+        let largeur_zone = ui.available_width();
+        let espace = 8.0;
+        let largeur_carte = 186.0;
+        let colonnes =
+            (((largeur_zone + espace) / (largeur_carte + espace)).floor() as usize).max(1);
+        egui::ScrollArea::vertical()
+            .max_height(280.0)
+            .max_width(largeur_zone)
+            .auto_shrink([false, true])
+            .id_salt("fichiers")
+            .show(ui, |ui| {
+                ui.set_max_width(largeur_zone);
+                ui.spacing_mut().item_spacing = vec2(espace, espace);
+                for rangee in apercus.chunks(colonnes) {
+                    ui.horizontal(|ui| {
+                        for (fichier, texture) in rangee {
+                            ui.push_id(&fichier.nom, |ui| {
+                                ui.allocate_ui_with_layout(
+                                    vec2(largeur_carte, 240.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(largeur_carte);
+                                        egui::Frame::new()
+                                            .fill(style::RELIEF)
+                                            .stroke(egui::Stroke::new(1.0, style::TRAIT))
+                                            .corner_radius(0)
+                                            .inner_margin(8)
+                                            .show(ui, |ui| {
+                                                ui.set_width(168.0);
+                                                let (cadre, _) = ui.allocate_exact_size(
+                                                    vec2(168.0, 72.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    cadre,
+                                                    0.0,
+                                                    egui::Color32::BLACK,
+                                                );
+                                                match texture {
+                                                    Some(image) => style::image_entiere(
+                                                        ui.painter(),
+                                                        image.texture,
+                                                        image.taille,
+                                                        cadre.shrink(1.0),
+                                                    ),
+                                                    None => {
+                                                        ui.painter().text(
+                                                            cadre.center(),
+                                                            egui::Align2::CENTER_CENTER,
+                                                            if fichier.video {
+                                                                "▶ vidéo"
+                                                            } else {
+                                                                "…"
+                                                            },
+                                                            style::normal(12.0),
+                                                            style::TEXTE,
+                                                        );
+                                                    }
+                                                }
+                                                let mut actif = dossier.fichier_actif(&fichier.nom);
+                                                ui.horizontal(|ui| {
+                                                    ui.checkbox(&mut actif, "");
+                                                    ui.add(
+                                                        egui::Label::new(style::titre(
+                                                            &fichier.nom,
+                                                        ))
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(
+                                                        fichier.chemin.display().to_string(),
+                                                    );
+                                                });
+                                                dossier.reglage_mut(&fichier.nom).actif = actif;
+                                                if !actif {
+                                                    ui.label(style::discret(
+                                                        "Désactivé, sauté à la lecture",
+                                                    ));
+                                                    dossier.nettoyer_fichier(&fichier.nom);
+                                                    return;
+                                                }
+                                                let propre = dossier
+                                                    .fichiers
+                                                    .get(&fichier.nom)
+                                                    .and_then(|r| r.duree);
+                                                let mut coche = propre.is_some();
+                                                ui.checkbox(&mut coche, "Durée propre");
+                                                match (coche, propre) {
+                                                    (true, duree) => {
+                                                        let mut duree =
+                                                            duree.unwrap_or(dossier.intervalle);
+                                                        secondes(ui, &mut duree);
+                                                        let reglage =
+                                                            dossier.reglage_mut(&fichier.nom);
+                                                        reglage.duree = Some(duree);
+                                                        reglage.duree_reelle = false;
+                                                    }
+                                                    (false, _) => {
+                                                        dossier.reglage_mut(&fichier.nom).duree =
+                                                            None;
+                                                        if fichier.video {
+                                                            let mut reelle = dossier
+                                                                .fichiers
+                                                                .get(&fichier.nom)
+                                                                .is_some_and(|r| r.duree_reelle);
+                                                            ui.checkbox(
+                                                                &mut reelle,
+                                                                "Durée réelle",
+                                                            );
+                                                            dossier
+                                                                .reglage_mut(&fichier.nom)
+                                                                .duree_reelle = reelle;
+                                                            if !reelle {
+                                                                ui.label(style::discret(
+                                                                    "Intervalle du dossier",
+                                                                ));
+                                                            }
+                                                        } else {
+                                                            ui.label(style::discret(
+                                                                "Intervalle du dossier",
+                                                            ));
+                                                        }
+                                                    }
+                                                }
+                                                if fichier.video {
+                                                    let actuel = dossier
+                                                        .fichiers
+                                                        .get(&fichier.nom)
+                                                        .and_then(|r| r.lecture_video);
+                                                    let mut perso = actuel.is_some();
+                                                    ui.checkbox(&mut perso, "Choix propre");
+                                                    let mut choix =
+                                                        actuel.unwrap_or(dossier.lecture_video);
+                                                    if perso {
+                                                        liste(
+                                                            ui,
+                                                            "lecture-fichier",
+                                                            &mut choix,
+                                                            &LectureVideo::TOUTES
+                                                                .map(|l| (l, l.nom().to_string())),
+                                                        );
+                                                    } else {
+                                                        ui.label(style::discret(
+                                                            dossier.lecture_video.nom(),
+                                                        ));
+                                                    }
+                                                    dossier
+                                                        .reglage_mut(&fichier.nom)
+                                                        .lecture_video = perso.then_some(choix);
+                                                }
+                                                dossier.nettoyer_fichier(&fichier.nom);
+                                            });
+                                    },
+                                );
                             });
+                        }
                     });
                 }
             });
-        });
     }
 
     pub(super) fn ouvrir_proprietes(&mut self, id: u64) {
@@ -1431,38 +1491,40 @@ impl Interface {
                 ui,
                 "Le bouton reste dans l’en-tête. Voici ses états. Le dépôt public viendra plus tard.",
             );
-            ui.columns(2, |colonnes| {
-                carte_etat_maj(
-                    &mut colonnes[0],
-                    "À jour",
-                    "Mise à jour",
-                    "FestiCam est à jour.",
-                    false,
-                );
-                carte_etat_maj(
-                    &mut colonnes[1],
-                    "Disponible",
-                    "Mise à jour disponible",
-                    "Version 1.4 prête à installer.",
-                    matches!(etat, crate::mise_a_jour::Etat::Disponible { .. }),
-                );
-            });
-            ui.columns(2, |colonnes| {
-                carte_etat_maj(
-                    &mut colonnes[0],
-                    "Téléchargement",
-                    "Téléchargement… 62 %",
-                    "",
-                    matches!(etat, crate::mise_a_jour::Etat::Telechargement { .. }),
-                );
-                carte_etat_maj(
-                    &mut colonnes[1],
-                    "Prête",
-                    "Redémarrer pour installer",
-                    "",
-                    matches!(etat, crate::mise_a_jour::Etat::Prete),
-                );
-            });
+            rangee_etats_maj(
+                ui,
+                |ui| carte_etat_maj(ui, "À jour", "Mise à jour", "FestiCam est à jour.", false),
+                |ui| {
+                    carte_etat_maj(
+                        ui,
+                        "Disponible",
+                        "Mise à jour disponible",
+                        "Version 1.4 prête à installer.",
+                        matches!(etat, crate::mise_a_jour::Etat::Disponible { .. }),
+                    );
+                },
+            );
+            rangee_etats_maj(
+                ui,
+                |ui| {
+                    carte_etat_maj(
+                        ui,
+                        "Téléchargement",
+                        "Téléchargement… 62 %",
+                        "",
+                        matches!(etat, crate::mise_a_jour::Etat::Telechargement { .. }),
+                    );
+                },
+                |ui| {
+                    carte_etat_maj(
+                        ui,
+                        "Prête",
+                        "Redémarrer pour installer",
+                        "",
+                        matches!(etat, crate::mise_a_jour::Etat::Prete),
+                    );
+                },
+            );
             ui.add_space(8.0);
             ui.label(etat.detail());
         });
@@ -1586,6 +1648,33 @@ fn date_fichier(chemin: &Path) -> String {
         1 => "modifié hier".into(),
         jours => format!("modifié il y a {jours} jours"),
     }
+}
+
+/// Deux cartes d'état côte à côte, dans une rangée bornée.
+/// `ui.columns` étend chaque colonne jusqu'au bas de la zone parente.
+fn rangee_etats_maj(ui: &mut Ui, gauche: impl FnOnce(&mut Ui), droite: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let espace = ui.spacing().item_spacing.x;
+        let largeur = ((ui.available_width() - espace) / 2.0).max(1.0);
+        ui.allocate_ui_with_layout(
+            vec2(largeur, 120.0),
+            Layout::top_down_justified(Align::Min),
+            |ui| {
+                ui.set_min_width(largeur);
+                ui.set_max_width(largeur);
+                gauche(ui);
+            },
+        );
+        ui.allocate_ui_with_layout(
+            vec2(largeur, 120.0),
+            Layout::top_down_justified(Align::Min),
+            |ui| {
+                ui.set_min_width(largeur);
+                ui.set_max_width(largeur);
+                droite(ui);
+            },
+        );
+    });
 }
 
 fn carte_etat_maj(ui: &mut Ui, titre: &str, bouton: &str, detail: &str, actif: bool) {
