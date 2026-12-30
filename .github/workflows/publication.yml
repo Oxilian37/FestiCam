@@ -49,9 +49,45 @@ jobs:
             echo "publier=false" >> "$GITHUB_OUTPUT"
           fi
 
+  android:
+    name: Android (APK FestiCam Caméra)
+    needs: version
+    if: needs.version.outputs.publier == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Préparer la clé de signature
+        env:
+          CLE_ANDROID: ${{ secrets.CLE_ANDROID }}
+        run: android/preparer-cle.sh
+      - name: Compiler et analyser
+        # Même numéro que le workflow Android du même commit : l'APK de la publication
+        # est celui que l'utilisateur installe.
+        run: |
+          echo "NUMERO_COMPILATION=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          cd android && ./gradlew --console=plain assembleRelease lintRelease
+      - name: Vérifier la signature
+        run: |
+          mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/FestiCam-Camera.apk
+          android/verifier-signature.sh dist/FestiCam-Camera.apk
+      - name: Déposer l'APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: FestiCam-Camera
+          path: dist/FestiCam-Camera.apk
+          if-no-files-found: error
+
   windows:
     name: Windows (installateur .exe)
-    needs: version
+    needs: [version, android]
     if: needs.version.outputs.publier == 'true'
     runs-on: windows-2025
     timeout-minutes: 45
@@ -60,6 +96,10 @@ jobs:
       FFMPEG_SHA256: e25b682664025d49034c981afb4bae36238a40f29a3cc1c713ad9a8b5b3528f6
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: FestiCam-Camera
+          path: dist/windows
       - name: Installer Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
@@ -81,7 +121,7 @@ jobs:
           Copy-Item assets\polices\LICENCE-Inter.txt dist\windows\licences\
           Copy-Item target\release\festicam.exe dist\windows\
           telephones\emballage\windows\recuperer-adb.ps1 dist\windows
-          bash emballage/recuperer-apk.sh dist\windows\FestiCam-Camera.apk
+          if (-not (Test-Path dist\windows\FestiCam-Camera.apk)) { throw "APK FestiCam Caméra introuvable" }
       - name: Construire l'installateur
         shell: pwsh
         run: |
@@ -97,12 +137,16 @@ jobs:
 
   linux:
     name: Linux (paquet .deb)
-    needs: version
+    needs: [version, android]
     if: needs.version.outputs.publier == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: FestiCam-Camera
+          path: dist
       - name: Installer les outils
         run: |
           sudo apt-get update -qq
@@ -112,12 +156,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compiler
         run: cargo build --release --locked
-      - name: Récupérer l'application du téléphone
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: emballage/recuperer-apk.sh dist/FestiCam-Camera.apk
       - name: Construire le paquet
-        run: emballage/linux/construire-deb.sh
+        run: |
+          test -f dist/FestiCam-Camera.apk
+          emballage/linux/construire-deb.sh
       - name: Déposer le paquet
         uses: actions/upload-artifact@v7
         with:
@@ -127,7 +169,7 @@ jobs:
 
   publier:
     name: Publier la release
-    needs: [version, windows, linux]
+    needs: [version, android, windows, linux]
     if: needs.version.outputs.publier == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -140,21 +182,27 @@ jobs:
         with:
           name: FestiCam-Linux
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: FestiCam-Camera
+          path: dist
       - name: Créer la publication
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           test -f dist/FestiCam-Installateur.exe
+          test -f dist/FestiCam-Camera.apk
           deb=$(find dist -name 'festicam_*_amd64.deb' | head -1)
           test -n "$deb"
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "La publication v$VERSION existe déjà."
             exit 1
           fi
-          notes=$(printf 'Installateur Windows : FestiCam-Installateur.exe\nPaquet Linux : %s\n' "$(basename "$deb")")
+          notes=$(printf 'Installateur Windows : FestiCam-Installateur.exe\nPaquet Linux : %s\nApplication Android : FestiCam-Camera.apk\n' "$(basename "$deb")")
           gh release create "v$VERSION" \
             --title "FestiCam $VERSION" \
             --notes "$notes" \
             dist/FestiCam-Installateur.exe \
-            "$deb"
+            "$deb" \
+            dist/FestiCam-Camera.apk
