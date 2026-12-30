@@ -93,6 +93,8 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
     private var apercuLargeur = 0
     private var apercuHauteur = 0
     private var quartsAffichage = 0
+    private var torche = false
+    private var ficheOuverte: CameraCharacteristics? = null
 
     @Volatile
     private var destination: Destination? = null
@@ -210,6 +212,33 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
 
     fun demanderImageCle() = poignee.post { encodeur?.demanderImageCle() }
 
+    fun flashDisponible(objectif: Objectif = reglages.objectif): Boolean = try {
+        trouver(objectif)?.second?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+    } catch (_: CameraAccessException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
+    fun reglerTorche(allumee: Boolean) = poignee.post {
+        torche = allumee && flashDisponible()
+        relancerApercu()
+    }
+
+    private fun relancerApercu() {
+        val appareil = camera ?: return
+        val session = session ?: return
+        val surface = sortieCamera ?: return
+        val fiche = ficheOuverte ?: return
+        try {
+            session.setRepeatingRequest(requete(appareil, fiche, surface), null, poignee)
+        } catch (e: CameraAccessException) {
+            Log.w(TAG, "torche", e)
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "torche", e)
+        }
+    }
+
     /** Capture l'aperçu courant en JPEG, pour le mode Photo. */
     fun prendrePhoto(suite: (ByteArray?) -> Unit) = poignee.post {
         val rendu = rendu
@@ -322,6 +351,7 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
                 return
             }
             camera = ouverte
+            ficheOuverte = fiche
             try {
                 creerSession(ouverte, fiche, numero)
             } catch (e: CameraAccessException) {
@@ -394,6 +424,12 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
             CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
             CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
         ).firstOrNull { it in nettetes }?.let { requete.set(CaptureRequest.CONTROL_AF_MODE, it) }
+        if (fiche.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true) {
+            requete.set(
+                CaptureRequest.FLASH_MODE,
+                if (torche) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF,
+            )
+        }
         return requete.build()
     }
 
@@ -435,6 +471,7 @@ class Moteur(private val contexte: Context, private val surEtat: (EtatMoteur) ->
             Log.w(TAG, "fermeture de la caméra", e)
         }
         camera = null
+        ficheOuverte = null
         sortieCamera?.release()
         sortieCamera = null
         source = null

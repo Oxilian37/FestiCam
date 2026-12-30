@@ -154,10 +154,11 @@ essai telephone --secondes 60 &
 attente=$!
 sleep 5
 for serie in "${series[@]}"; do
-  # Les réglages sont des segments : Avant, 90°, Oui, puis 432p.
-  toucher "$serie" 'text="Avant"'
-  toucher "$serie" 'text="90°"'
-  toucher "$serie" 'text="Oui"'
+  # Les réglages sont les boutons d’avant la maquette : caméra, rotation, miroir, qualité.
+  toucher "$serie" 'text="Caméra arrière"'
+  toucher "$serie" 'text="Rotation : 0°"'
+  toucher "$serie" 'text="Miroir : non"'
+  toucher "$serie" 'text="Qualité : 720p"'
   toucher "$serie" 'text="432p"'
 done
 wait $attente || { tail -60 "$rapport/telephone.txt"; exit 1; }

@@ -70,9 +70,7 @@ pub enum Modale {
     MiseAJour,
     AjoutPhotomaton {
         telephone: String,
-        dossier_telephone: String,
         destination: PathBuf,
-        dossiers: Vec<String>,
     },
     Photomaton {
         id: String,
@@ -608,8 +606,8 @@ impl Interface {
                 self.confirmer_suppression(ctx, texte, cible)
             }
             Modale::MiseAJour => self.mise_a_jour(ctx),
-            Modale::AjoutPhotomaton { telephone, dossier_telephone, destination, dossiers } => {
-                self.ajout_photomaton(ctx, telephone, dossier_telephone, destination, dossiers)
+            Modale::AjoutPhotomaton { telephone, destination } => {
+                self.ajout_photomaton(ctx, telephone, destination)
             }
             Modale::Photomaton { id } => self.photomaton(ctx, id),
         };
@@ -1322,16 +1320,9 @@ impl Interface {
             .find(|t| t.id == telephone)
             .map(|t| t.nom.clone())
             .unwrap_or_else(|| "telephone".into());
-        let dossiers = if telephone.is_empty() {
-            crate::photomaton::DOSSIERS_TELEPHONE.iter().map(|d| (*d).to_string()).collect()
-        } else {
-            crate::photomaton::lister_dossiers_telephone(&telephone)
-        };
         self.modale = Some(Modale::AjoutPhotomaton {
             telephone,
-            dossier_telephone: crate::photomaton::DOSSIER_TELEPHONE_DEFAUT.into(),
             destination: crate::photomaton::destination_defaut(&nom),
-            dossiers,
         });
     }
 
@@ -1339,13 +1330,16 @@ impl Interface {
         &mut self,
         ctx: &egui::Context,
         mut telephone: String,
-        mut dossier_telephone: String,
         mut destination: PathBuf,
-        mut dossiers: Vec<String>,
     ) -> Option<Modale> {
         let telephones = self.publication.telephones.clone();
         let mut parcourir = false;
         let mut demarrer = false;
+        let dossier_telephone = if telephone.is_empty() {
+            crate::photomaton::DOSSIER_TELEPHONE_DEFAUT.to_string()
+        } else {
+            crate::photomaton::dossier_photos_telephone(&telephone)
+        };
         let reponse = cadre(
             ctx,
             "Ajouter un Photomaton",
@@ -1375,20 +1369,17 @@ impl Interface {
                                     )
                                     .changed()
                                 {
-                                    dossiers = crate::photomaton::lister_dossiers_telephone(&t.id);
                                     destination = crate::photomaton::destination_defaut(&t.nom);
                                 }
                             }
                         });
                 });
                 ligne(ui, "Dossier du téléphone", |ui| {
-                    let choix: Vec<(String, String)> =
-                        dossiers.iter().map(|d| (d.clone(), d.clone())).collect();
-                    liste(ui, "photomaton-dossier", &mut dossier_telephone, &choix);
+                    ui.label(&dossier_telephone);
                 });
                 aide(
                     ui,
-                    "DCIM/Camera est proposé par défaut. Un autre dossier du téléphone peut être choisi.",
+                    "Le Photomaton lit tout seul le dossier FestiCam du téléphone, là où le mode Photo enregistre.",
                 );
                 ligne(ui, "Dossier sur l’ordinateur", |ui| {
                     ui.add(egui::Label::new(destination.display().to_string()).truncate());
@@ -1418,21 +1409,17 @@ impl Interface {
                 .unwrap_or_else(|| "Téléphone".into());
             let fiche = crate::photomaton::Fiche {
                 id: format!("photomaton-{}", crate::modele::nouvel_identifiant()),
-                telephone,
+                telephone: telephone.clone(),
                 nom,
-                dossier_telephone,
+                dossier_telephone: crate::photomaton::dossier_photos_telephone(&telephone),
                 destination,
             };
             self.demarrer_photomaton(fiche);
             self.groupe = super::style::Groupe::Photomaton;
             return None;
         }
-        matches!(reponse, Reponse::Rien).then_some(Modale::AjoutPhotomaton {
-            telephone,
-            dossier_telephone,
-            destination,
-            dossiers,
-        })
+        matches!(reponse, Reponse::Rien)
+            .then_some(Modale::AjoutPhotomaton { telephone, destination })
     }
 
     fn photomaton(&mut self, ctx: &egui::Context, id: String) -> Option<Modale> {

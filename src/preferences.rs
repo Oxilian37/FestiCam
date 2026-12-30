@@ -45,7 +45,7 @@ pub struct Preferences {
     pub telephones: BTreeMap<String, ReglagesTelephone>,
     /// Images, vidéos et dossiers importés.
     pub sources: Vec<PathBuf>,
-    /// Photomatons : téléphone USB, dossier suivi et dossier de destination.
+    /// Photomatons : téléphone USB et dossier de destination. Le dossier du téléphone est celui de FestiCam.
     #[serde(default)]
     pub photomatons: Vec<crate::photomaton::Fiche>,
 }

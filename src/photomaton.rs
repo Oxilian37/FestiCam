@@ -20,9 +20,7 @@ const PROGRAMME_ADB: &str = "adb.exe";
 #[cfg(not(windows))]
 const PROGRAMME_ADB: &str = "adb";
 
-pub const DOSSIER_TELEPHONE_DEFAUT: &str = "DCIM/Camera";
-pub const DOSSIERS_TELEPHONE: &[&str] =
-    &["DCIM/Camera", "DCIM", "Pictures", "Pictures/FestiCam", "Download"];
+pub const DOSSIER_TELEPHONE_DEFAUT: &str = "Pictures/FestiCam";
 
 /// Un Photomaton rangé dans les réglages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,21 +193,6 @@ pub fn tirer_fichier(telephone: &str, distant: &str, local: &Path) -> Result<(),
     }
 }
 
-pub fn lister_dossiers_telephone(telephone: &str) -> Vec<String> {
-    let mut dossiers = DOSSIERS_TELEPHONE.iter().map(|d| (*d).to_string()).collect::<Vec<_>>();
-    if let Ok(entrees) = lister_dossier(telephone, "/sdcard") {
-        for nom in entrees {
-            if let Some(dossier) = nom.strip_suffix('/')
-                && !dossier.starts_with('.')
-                && !dossiers.iter().any(|d| d == dossier)
-            {
-                dossiers.push(dossier.to_string());
-            }
-        }
-    }
-    dossiers
-}
-
 pub fn chemin_telephone(dossier: &str) -> String {
     let dossier = dossier.trim().trim_matches('/');
     if dossier.starts_with("sdcard/") || dossier.starts_with("/sdcard/") {
@@ -252,16 +235,19 @@ fn nettoyer_nom(nom: &str) -> String {
     if propre.is_empty() { "telephone".into() } else { propre }
 }
 
+/// Dossier des photos sur le téléphone : celui écrit par l’application, sinon Pictures/FestiCam.
+pub fn dossier_photos_telephone(id: &str) -> String {
+    lire_dossier_photos(id).unwrap_or_else(|| DOSSIER_TELEPHONE_DEFAUT.into())
+}
+
 /// Tire les photos du mode Photo restées sur le téléphone.
 pub fn tirer_photos(telephone: &festicam_telephones::Telephone) -> usize {
-    let dossier_tel = lire_dossier_photos(&telephone.id)
-        .unwrap_or_else(|| "Android/data/fr.festicam.camera/files/photos".into());
     let destination = dossier_photos_defaut(&telephone.nom);
     let fiche = Fiche {
         id: format!("photos-{}", telephone.id),
         telephone: telephone.id.clone(),
         nom: telephone.nom.clone(),
-        dossier_telephone: dossier_tel,
+        dossier_telephone: dossier_photos_telephone(&telephone.id),
         destination,
     };
     let mut connus = fichiers_locaux(&fiche.destination);
@@ -309,5 +295,11 @@ mod tests {
         assert!(nom_media("clip.MP4"));
         assert!(!nom_media("notes.txt"));
         assert!(!nom_media(".cache.jpg"));
+    }
+
+    #[test]
+    fn le_dossier_photo_est_festicam() {
+        assert_eq!(DOSSIER_TELEPHONE_DEFAUT, "Pictures/FestiCam");
+        assert_eq!(chemin_telephone(DOSSIER_TELEPHONE_DEFAUT), "/sdcard/Pictures/FestiCam");
     }
 }
