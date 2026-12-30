@@ -78,6 +78,25 @@ pub fn lancer_installateur(chemin: &Path) -> Result<(), String> {
     lancer(chemin).map_err(|erreur| format!("L’installateur n’a pas pu démarrer : {erreur}"))
 }
 
+/// Installe sans assistant, puis relance FestiCam une fois le programme actuel arrêté.
+pub fn installer_et_relancer(chemin: &Path) -> Result<(), String> {
+    if !chemin.is_file() {
+        return Err("Le fichier de mise à jour est introuvable.".into());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|erreur| format!("Le programme actuel est introuvable : {erreur}"))?;
+    lancer_relance(chemin, &exe, std::process::id())
+        .map_err(|erreur| format!("L’installateur n’a pas pu démarrer : {erreur}"))
+}
+
+/// Vrai quand FestiCam tourne depuis l’installateur ou le paquet, avec l’APK à côté.
+pub fn installation_officielle() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dossier| dossier.join("FestiCam-Camera.apk").is_file()))
+        .unwrap_or(false)
+}
+
 fn interroger() -> Etat {
     match lire_derniere_publication() {
         Ok(None) => Etat::AJour,
@@ -236,6 +255,50 @@ fn lancer(chemin: &Path) -> std::io::Result<()> {
     }
 }
 
+fn lancer_relance(paquet: &Path, exe: &Path, pid: u32) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 200 }}; \
+             Start-Process -FilePath '{}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait; \
+             Start-Process -FilePath '{}'",
+            powershell(paquet),
+            powershell(exe)
+        );
+        Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let script = format!(
+            "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; \
+             pkexec apt-get install -y '{}' || true; \
+             '{}' >/dev/null 2>&1 &",
+            shell(paquet),
+            shell(exe)
+        );
+        Command::new("sh").args(["-c", &script]).spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (paquet, exe, pid);
+        Err(std::io::Error::other("aucun installateur pour ce système"))
+    }
+}
+
+#[cfg(windows)]
+fn powershell(chemin: &Path) -> String {
+    chemin.display().to_string().replace('\'', "''")
+}
+
+#[cfg(target_os = "linux")]
+fn shell(chemin: &Path) -> String {
+    chemin.display().to_string().replace('\'', "'\\''")
+}
+
 #[derive(Debug, Deserialize)]
 struct Publication {
     tag_name: String,
@@ -317,5 +380,11 @@ mod tests {
             }
             autre => panic!("état inattendu : {autre:?}"),
         }
+    }
+
+    #[test]
+    fn cargo_n_est_pas_une_installation_officielle() {
+        // `cargo test` lance le binaire depuis target/, sans APK à côté.
+        assert!(!installation_officielle());
     }
 }
