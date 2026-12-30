@@ -1437,10 +1437,11 @@ impl Interface {
         }
     }
 
-    pub(super) fn demarrer_photomaton(&mut self, fiche: crate::photomaton::Fiche) {
+    pub(super) fn demarrer_photomaton(&mut self, mut fiche: crate::photomaton::Fiche) {
         if self.photomatons.contains_key(&fiche.id) {
             return;
         }
+        fiche.dossier_telephone = crate::photomaton::dossier_photos_telephone(&fiche.telephone);
         let _ = std::fs::create_dir_all(&fiche.destination);
         let presents = self.telephones_presents.clone();
         let surveillance = crate::photomaton::Surveillance::lancer(
@@ -1452,7 +1453,11 @@ impl Interface {
             fiche.id.clone(),
             (surveillance, crate::photomaton::Etat { actif: true, recus: 0, message: None }),
         );
-        if !self.preferences.photomatons.iter().any(|f| f.id == fiche.id) {
+        if let Some(enregistree) =
+            self.preferences.photomatons.iter_mut().find(|f| f.id == fiche.id)
+        {
+            *enregistree = fiche;
+        } else {
             self.preferences.photomatons.push(fiche);
         }
     }

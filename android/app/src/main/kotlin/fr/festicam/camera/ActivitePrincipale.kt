@@ -11,15 +11,18 @@ import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Display
+import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +35,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     private lateinit var temoin: View
     private lateinit var action: Button
     private val serveur = Serveur(this)
+    private val ui = Handler(Looper.getMainLooper())
 
     @Volatile
     private var etat = EtatMoteur()
@@ -47,11 +51,24 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     private lateinit var photos: Photos
     private lateinit var reglagesWebcam: View
     private lateinit var reglagesPhoto: View
-    private lateinit var dossierPhoto: TextView
+    private lateinit var outilsPhoto: View
     private lateinit var aidePhoto: TextView
     private lateinit var boutonWebcam: Button
     private lateinit var boutonPhoto: Button
+    private lateinit var boutonObjectif: Button
+    private lateinit var boutonQualite: Button
+    private lateinit var boutonRotation: Button
+    private lateinit var boutonMiroir: Button
+    private lateinit var boutonFlash: Button
+    private lateinit var boutonRetardateur: Button
+    private lateinit var boutonCamera: Button
+    private lateinit var boutonDeclencheur: Button
+    private lateinit var compteRebours: TextView
     private var modePhoto = false
+    private var flashAllume = false
+    private var retardateur = 0
+    private var compte = 0
+    private var photoEnCours = false
     private var visible = false
 
     /** Le téléphone retourné d'un demi-tour ne change pas sa configuration, seulement l'écran. */
@@ -60,6 +77,20 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         override fun onDisplayRemoved(ecran: Int) = Unit
         override fun onDisplayChanged(ecran: Int) {
             moteur.orienter(rotationEcran())
+        }
+    }
+
+    private val ticRetardateur = object : Runnable {
+        override fun run() {
+            if (compte <= 0) {
+                compteRebours.visibility = View.GONE
+                capturerPhoto()
+                return
+            }
+            compteRebours.text = compte.toString()
+            compteRebours.visibility = View.VISIBLE
+            compte--
+            ui.postDelayed(this, 1000)
         }
     }
 
@@ -88,14 +119,37 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         photos.preparer()
         reglagesWebcam = findViewById(R.id.reglages_webcam)
         reglagesPhoto = findViewById(R.id.reglages_photo)
-        dossierPhoto = findViewById(R.id.dossier_photo)
+        outilsPhoto = findViewById(R.id.outils_photo)
         aidePhoto = findViewById(R.id.aide_photo)
         boutonWebcam = findViewById(R.id.mode_webcam)
         boutonPhoto = findViewById(R.id.mode_photo)
+        boutonObjectif = findViewById(R.id.objectif)
+        boutonQualite = findViewById(R.id.qualite)
+        boutonRotation = findViewById(R.id.rotation)
+        boutonMiroir = findViewById(R.id.miroir)
+        boutonFlash = findViewById(R.id.flash)
+        boutonRetardateur = findViewById(R.id.retardateur)
+        boutonCamera = findViewById(R.id.changer_camera)
+        boutonDeclencheur = findViewById(R.id.declencheur)
+        compteRebours = findViewById(R.id.compte_rebours)
         boutonWebcam.setOnClickListener { choisirMode(false) }
         boutonPhoto.setOnClickListener { choisirMode(true) }
-        findViewById<Button>(R.id.declencheur).setOnClickListener { prendrePhoto() }
-        findViewById<Button>(R.id.choisir_dossier).setOnClickListener { choisirDossierPhoto() }
+        boutonObjectif.setOnClickListener {
+            possibles.keys.firstOrNull { it != reglages.objectif }
+                ?.let { regler(pourObjectif(it, reglages.qualite)) }
+        }
+        boutonQualite.setOnClickListener { choisirQualite() }
+        boutonRotation.setOnClickListener {
+            regler(reglages.copy(rotation = (reglages.rotation + 90) % 360))
+        }
+        boutonMiroir.setOnClickListener { regler(reglages.copy(miroir = !reglages.miroir)) }
+        boutonFlash.setOnClickListener { basculerFlash() }
+        boutonRetardateur.setOnClickListener { basculerRetardateur() }
+        boutonCamera.setOnClickListener {
+            possibles.keys.firstOrNull { it != reglages.objectif }
+                ?.let { regler(pourObjectif(it, reglages.qualite)) }
+        }
+        boutonDeclencheur.setOnClickListener { demanderPhoto() }
         findViewById<SurfaceView>(R.id.apercu).holder.addCallback(this)
     }
 
@@ -121,8 +175,10 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     override fun onStop() {
         visible = false
+        annulerRetardateur()
         ecrans().unregisterDisplayListener(suiviEcran)
         serveur.fermer()
+        moteur.reglerTorche(false)
         moteur.diffuser(null)
         moteur.fermer()
         super.onStop()
@@ -137,6 +193,33 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         super.onConfigurationChanged(configuration)
         moteur.orienter(rotationEcran())
     }
+
+    override fun onKeyDown(code: Int, evenement: KeyEvent): Boolean {
+        if (modePhoto && declencheurMateriel(code)) {
+            if (evenement.repeatCount == 0) demanderPhoto()
+            return true
+        }
+        return super.onKeyDown(code, evenement)
+    }
+
+    override fun onKeyUp(code: Int, evenement: KeyEvent): Boolean {
+        if (modePhoto && declencheurMateriel(code)) return true
+        return super.onKeyUp(code, evenement)
+    }
+
+    /** Boutons de volume, et déclencheurs Bluetooth qui envoient souvent les mêmes touches. */
+    private fun declencheurMateriel(code: Int) = code in intArrayOf(
+        KeyEvent.KEYCODE_VOLUME_UP,
+        KeyEvent.KEYCODE_VOLUME_DOWN,
+        KeyEvent.KEYCODE_CAMERA,
+        KeyEvent.KEYCODE_HEADSETHOOK,
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_DPAD_CENTER,
+        KeyEvent.KEYCODE_FOCUS,
+        KeyEvent.KEYCODE_SPACE,
+    )
 
     private fun ecrans() = getSystemService(DISPLAY_SERVICE) as DisplayManager
 
@@ -167,6 +250,8 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
             .putBoolean(MIROIR + reglages.objectif.code, reglages.miroir)
             .apply()
         if (visible && cameraAutorisee()) moteur.ouvrir(reglages)
+        if (!moteur.flashDisponible(reglages.objectif)) flashAllume = false
+        moteur.reglerTorche(modePhoto && flashAllume)
         connexion?.envoyer(messageEtat())
         afficher()
     }
@@ -193,34 +278,84 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         return if (permise) present else present.copy(qualite = Qualite.P720)
     }
 
+    private fun choisirQualite() {
+        val menu = PopupMenu(this, boutonQualite)
+        possibles[reglages.objectif].orEmpty().forEach { choix ->
+            menu.menu.add(1, choix.ordinal, choix.ordinal, choix.code).isChecked = choix == reglages.qualite
+        }
+        menu.menu.setGroupCheckable(1, true, true)
+        menu.setOnMenuItemClickListener {
+            regler(reglages.copy(qualite = Qualite.entries[it.itemId]))
+            true
+        }
+        menu.show()
+    }
+
     private fun choisirMode(photo: Boolean) {
+        if (modePhoto == photo) return
+        annulerRetardateur()
         modePhoto = photo
-        if (photo) demanderStockage()
+        if (photo) {
+            demanderStockage()
+            photos.preparer()
+        }
+        moteur.reglerTorche(modePhoto && flashAllume)
         afficher()
     }
 
-    private fun prendrePhoto() {
+    private fun basculerFlash() {
+        if (!moteur.flashDisponible(reglages.objectif)) return
+        flashAllume = !flashAllume
+        moteur.reglerTorche(modePhoto && flashAllume)
+        afficher()
+    }
+
+    private fun basculerRetardateur() {
+        retardateur = when (retardateur) {
+            0 -> 3
+            3 -> 10
+            else -> 0
+        }
+        afficher()
+    }
+
+    private fun demanderPhoto() {
+        if (!modePhoto || photoEnCours) return
+        if (compte > 0 || compteRebours.visibility == View.VISIBLE) {
+            annulerRetardateur()
+            afficher()
+            return
+        }
+        if (retardateur > 0) {
+            photoEnCours = true
+            compte = retardateur
+            ticRetardateur.run()
+        } else {
+            capturerPhoto()
+        }
+    }
+
+    private fun capturerPhoto() {
+        photoEnCours = true
+        boutonDeclencheur.isEnabled = false
         moteur.prendrePhoto { jpeg ->
             val ok = jpeg != null && photos.enregistrer(jpeg, connexion != null)
             runOnUiThread {
+                photoEnCours = false
+                boutonDeclencheur.isEnabled = true
                 if (!ok) texteEtat.setText(R.string.photo_impossible)
+                else texteEtat.setText(R.string.photo_prise)
                 afficher()
             }
         }
     }
 
-    private fun choisirDossierPhoto() {
-        if (Build.VERSION.SDK_INT >= 21) {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), DEMANDE_DOSSIER)
-        }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == DEMANDE_DOSSIER && resultCode == RESULT_OK) {
-            photos.choisir(data?.data)
-            afficher()
-        }
+    private fun annulerRetardateur() {
+        ui.removeCallbacks(ticRetardateur)
+        compte = 0
+        photoEnCours = false
+        compteRebours.visibility = View.GONE
+        boutonDeclencheur.isEnabled = true
     }
 
     private fun demanderStockage() {
@@ -228,49 +363,6 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
             checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), DEMANDE_STOCKAGE)
-        }
-    }
-
-    private fun remplirChoix() {
-        remplir(
-            findViewById(R.id.objectif_choix),
-            possibles.keys.map { it to getString(if (it == Objectif.ARRIERE) R.string.camera_arriere_court else R.string.camera_avant_court) },
-            reglages.objectif,
-        ) { regler(pourObjectif(it, reglages.qualite)) }
-        remplir(
-            findViewById(R.id.qualite_choix),
-            possibles[reglages.objectif].orEmpty().map { it to it.code },
-            reglages.qualite,
-        ) { regler(reglages.copy(qualite = it)) }
-        remplir(
-            findViewById(R.id.rotation_choix),
-            listOf(0, 90, 180, 270).map { it to "$it°" },
-            reglages.rotation,
-        ) { regler(reglages.copy(rotation = it)) }
-        remplir(
-            findViewById(R.id.miroir_choix),
-            listOf(false to getString(R.string.miroir_non), true to getString(R.string.miroir_oui)),
-            reglages.miroir,
-        ) { regler(reglages.copy(miroir = it)) }
-    }
-
-    private fun <T> remplir(
-        rangee: LinearLayout,
-        choix: List<Pair<T, String>>,
-        actuel: T,
-        choisir: (T) -> Unit,
-    ) {
-        rangee.removeAllViews()
-        choix.forEach { (valeur, texte) ->
-            val bouton = Button(this)
-            bouton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            bouton.text = texte
-            bouton.isAllCaps = false
-            bouton.setBackgroundResource(R.drawable.segment)
-            bouton.isSelected = valeur == actuel
-            bouton.setTextColor(resources.getColor(R.color.texte))
-            bouton.setOnClickListener { choisir(valeur) }
-            rangee.addView(bouton)
         }
     }
 
@@ -287,7 +379,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, resultats: IntArray) {
         if (code == DEMANDE_CAMERA && visible && cameraAutorisee()) moteur.ouvrir(reglages)
-        if (code == DEMANDE_STOCKAGE) photos.dossier().mkdirs()
+        if (code == DEMANDE_STOCKAGE) photos.preparer()
         afficher()
     }
 
@@ -329,7 +421,6 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         val video = etat.video
         val relie = connexion != null
         var couleur = R.color.discret
-        remplirChoix()
         boutonWebcam.isSelected = !modePhoto
         boutonPhoto.isSelected = modePhoto
         boutonWebcam.setBackgroundResource(R.drawable.segment)
@@ -338,7 +429,29 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         boutonPhoto.setTextColor(resources.getColor(R.color.texte))
         reglagesWebcam.visibility = if (modePhoto) View.GONE else View.VISIBLE
         reglagesPhoto.visibility = if (modePhoto) View.VISIBLE else View.GONE
-        dossierPhoto.text = getString(R.string.dossier_personnel, photos.dossierAffiche())
+        outilsPhoto.visibility = if (modePhoto) View.VISIBLE else View.GONE
+        boutonObjectif.setText(reglages.objectif.nom)
+        boutonObjectif.isEnabled = possibles.size > 1
+        boutonQualite.text = getString(R.string.qualite, reglages.qualite.code)
+        boutonRotation.text = getString(R.string.rotation, reglages.rotation)
+        boutonMiroir.setText(if (reglages.miroir) R.string.miroir_actif else R.string.miroir_inactif)
+        val flashOk = moteur.flashDisponible(reglages.objectif)
+        boutonFlash.isEnabled = flashOk
+        boutonFlash.setText(
+            when {
+                !flashOk -> R.string.flash_absent
+                flashAllume -> R.string.flash_allume
+                else -> R.string.flash_eteint
+            },
+        )
+        boutonRetardateur.setText(
+            when (retardateur) {
+                3 -> R.string.retardateur_3
+                10 -> R.string.retardateur_10
+                else -> R.string.retardateur_non
+            },
+        )
+        boutonCamera.isEnabled = possibles.size > 1
         action.visibility = View.GONE
         texteEtat.text = when {
             !cameraAutorisee() -> {
@@ -381,7 +494,7 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
         @Suppress("DEPRECATION")
         (temoin.background.mutate() as GradientDrawable).setColor(resources.getColor(couleur))
         // L'écran s'éteindrait en pleine diffusion et Android couperait la caméra.
-        if (relie) {
+        if (relie || modePhoto) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -494,7 +607,6 @@ class ActivitePrincipale : Activity(), SurfaceHolder.Callback, Serveur.Ecouteur 
     private companion object {
         const val DEMANDE_CAMERA = 1
         const val DEMANDE_STOCKAGE = 2
-        const val DEMANDE_DOSSIER = 3
         const val OBJECTIF = "objectif"
         const val QUALITE = "qualite"
         const val ROTATION = "rotation"

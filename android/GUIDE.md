@@ -62,6 +62,12 @@ Les réglages sont les mêmes sur le téléphone et sur l'ordinateur, et se suiv
 
 Chaque caméra garde sa rotation et son miroir.
 
+## Mode Photo
+
+Le bouton **Photo** ouvre l’appareil photo. L’aperçu montre ce qui sera pris. Le gros bouton prend la photo. Les boutons de volume et un déclencheur Bluetooth font de même. Flash, retardateur et changement de caméra avant/arrière sont en haut à droite.
+
+Les photos vont toujours dans le dossier **FestiCam** du téléphone (`Images/FestiCam`). Sur l’ordinateur, le Photomaton lit ce dossier tout seul.
+
 ## Si l'ordinateur ne voit pas le téléphone
 
 - Essayer un autre câble, puis une autre prise USB, de préférence directement sur l'ordinateur.
