@@ -93,7 +93,6 @@ jobs:
         with:
           name: FestiCam-Windows
           path: dist/FestiCam-Installateur.exe
-          archive: false
           if-no-files-found: error
 
   linux:
@@ -124,7 +123,6 @@ jobs:
         with:
           name: FestiCam-Linux
           path: dist/*.deb
-          archive: false
           if-no-files-found: error
 
   publier:
