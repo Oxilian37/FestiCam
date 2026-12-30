@@ -166,15 +166,3 @@ jobs:
           merge-multiple: true
       - name: Installer et lancer sur chaque version
         run: emballage/linux/tester-versions.sh "$(find paquet -name '*.deb' | head -1)"
-
-  macos:
-    name: macOS (compilation seule)
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - name: Installer Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Vérifier la compilation
-        run: cargo check --locked --all-targets

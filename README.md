@@ -46,7 +46,6 @@ Au démarrage, si une publication GitHub plus récente existe, FestiCam la tél�
 | Ubuntu | 22.04, 24.04, 26.04, 64 bits (amd64) |
 | Debian | 12, 13, 64 bits (amd64) |
 | Linux Mint | 21.3, 22, 64 bits (amd64) |
-| macOS | le code compile, aucun fichier n'est fourni |
 
 ## Lancer depuis le code
 
