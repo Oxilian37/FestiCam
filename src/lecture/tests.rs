@@ -549,6 +549,82 @@ fn dossier_qui_a_tout_montre_repart_du_premier_fichier() {
 }
 
 #[test]
+fn meme_dossier_deux_fois_le_bloc_suivant_continue() {
+    let mut banc = Banc::nouveau(vec![
+        dossier("d", 2.0, 4.0),
+        image("fin.png", 1.0),
+        dossier("d", 2.0, 4.0),
+        image("fin2.png", 1.0),
+    ]);
+    banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png", "d.png"]);
+    assert_eq!(banc.noms(10.0), ["a.png", "b.png", "fin.png", "c.png", "d.png", "fin2.png"]);
+}
+
+#[test]
+fn meme_dossier_colle_le_suivant_attend_la_fin_du_premier() {
+    let mut banc = Banc::nouveau(vec![dossier("d", 2.0, 4.0), dossier("d", 2.0, 4.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png", "d.png"]);
+    assert_eq!(banc.noms(8.5), ["a.png", "b.png", "c.png", "d.png", "a.png"]);
+}
+
+#[test]
+fn meme_dossier_tout_defile_le_suivant_recommence() {
+    let mut banc =
+        Banc::nouveau(vec![dossier("d", 2.0, 5.0), image("fin.png", 1.0), dossier("d", 2.0, 4.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png"]);
+    assert_eq!(banc.noms(10.5), ["a.png", "b.png", "a.png", "fin.png", "a.png", "b.png", "a.png"]);
+}
+
+#[test]
+fn meme_dossier_reprend_le_fichier_interrompu() {
+    let mut banc =
+        Banc::nouveau(vec![dossier("d", 3.0, 4.0), image("fin.png", 1.0), dossier("d", 3.0, 5.0)]);
+    banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png"]);
+    let vu = banc.derouler(10.5);
+    assert_eq!(
+        vu,
+        suite(&[
+            ("a.png", 3.0),
+            ("b.png", 1.0),
+            ("fin.png", 1.0),
+            ("b.png", 2.0),
+            ("c.png", 3.0),
+            ("a.png", 0.5),
+        ])
+    );
+}
+
+#[test]
+fn dossiers_differents_defilent_chacun_de_leur_cote() {
+    let mut banc = Banc::nouveau(vec![
+        dossier("d1", 2.0, 2.0),
+        dossier("d2", 2.0, 2.0),
+        image("fin.png", 1.0),
+    ]);
+    banc.monde.dossiers.insert("d1".into(), vec!["a.png", "b.png"]);
+    banc.monde.dossiers.insert("d2".into(), vec!["x.png", "y.png"]);
+    assert_eq!(banc.noms(7.5), ["a.png", "x.png", "fin.png", "b.png", "y.png"]);
+}
+
+#[test]
+fn meme_dossier_la_boucle_reprend_apres_le_dernier_bloc() {
+    let mut banc = Banc::nouveau(vec![
+        dossier("d", 2.0, 4.0),
+        image("fin.png", 1.0),
+        dossier("d", 2.0, 4.0),
+        image("fin2.png", 1.0),
+    ]);
+    banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png", "d.png", "e.png"]);
+    assert_eq!(
+        banc.noms(20.0),
+        [
+            "a.png", "b.png", "fin.png", "c.png", "d.png", "fin2.png", "e.png", "a.png", "fin.png",
+            "b.png", "c.png", "fin2.png"
+        ]
+    );
+}
+
+#[test]
 fn dossier_inacheve_dont_le_fichier_suivant_a_disparu() {
     let mut banc = Banc::nouveau(vec![dossier("d", 2.0, 2.0), image("fin.png", 4.0)]);
     banc.monde.dossiers.insert("d".into(), vec!["a.png", "b.png", "c.png"]);
