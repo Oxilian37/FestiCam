@@ -154,9 +154,9 @@ jobs:
             echo "La publication v$VERSION existe déjà."
             exit 1
           fi
+          notes=$(printf 'Installateur Windows : FestiCam-Installateur.exe\nPaquet Linux : %s\n' "$(basename "$deb")")
           gh release create "v$VERSION" \
             --title "FestiCam $VERSION" \
-            --notes "Installateur Windows : FestiCam-Installateur.exe
-Paquet Linux : $(basename "$deb")" \
+            --notes "$notes" \
             dist/FestiCam-Installateur.exe \
             "$deb"
