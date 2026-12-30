@@ -8,6 +8,7 @@ Les fichiers d'installation sont dans les [publications GitHub](https://github.c
 
 - Windows : `FestiCam-Installateur.exe`
 - Linux : `festicam_<version>_amd64.deb`
+- Android : `FestiCam-Camera.apk`
 
 Une publication est créée automatiquement quand le numéro de version de `Cargo.toml` change sur `main`.
 
@@ -22,6 +23,8 @@ sudo apt install ./festicam_*_amd64.deb
 ```
 
 FestiCam apparaît ensuite dans le menu des applications.
+
+**Android.** Télécharger `FestiCam-Camera.apk`, puis suivre [android/GUIDE.md](android/GUIDE.md).
 
 ## Utiliser
 
