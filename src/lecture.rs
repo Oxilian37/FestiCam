@@ -4,7 +4,7 @@
 //! réalise avec de vrais médias et que les tests simulent.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::dossier::{Fichier, Genre};
@@ -117,7 +117,7 @@ struct Reprise {
 struct Interruption {
     programme: u64,
     elements: Vec<Element>,
-    reprises: HashMap<u64, Reprise>,
+    reprises: HashMap<PathBuf, Reprise>,
     rang: usize,
     temps: f64,
 }
@@ -164,8 +164,8 @@ pub struct Composition<'a> {
 pub struct Lecteur {
     elements: Vec<Element>,
     duree_transition: f64,
-    /// Dossiers inachevés, par élément.
-    reprises: HashMap<u64, Reprise>,
+    /// Dossiers inachevés, par chemin : deux blocs du même dossier partagent la reprise.
+    reprises: HashMap<PathBuf, Reprise>,
     en_marche: bool,
     courant: Option<Passage>,
     prochain: Option<Passage>,
@@ -329,11 +329,12 @@ impl Lecteur {
         let mut reprises = self.reprises.clone();
         let (rang, temps) = match passage {
             Some(passage) => {
-                let id = self.elements[passage.element].id;
-                match passage.arret(sources) {
-                    Some(reprise) => reprises.insert(id, reprise),
-                    None => reprises.remove(&id),
-                };
+                if let Some(chemin) = chemin_dossier(&self.elements[passage.element]) {
+                    match passage.arret(sources) {
+                        Some(reprise) => reprises.insert(chemin, reprise),
+                        None => reprises.remove(&chemin),
+                    };
+                }
                 (passage.element, passage.temps)
             }
             None => (self.depart, 0.0),
@@ -428,10 +429,10 @@ impl Lecteur {
         self.prochain = None;
         self.signales.retain(|id, _| self.elements.iter().any(|e| e.id == *id));
         // Un dossier dont les réglages ont changé repart de son premier fichier.
-        self.reprises.retain(|id, _| {
-            let source =
-                |liste: &[Element]| liste.iter().find(|e| e.id == *id).map(|e| e.source.clone());
-            source(&self.elements).is_some_and(|s| Some(s) == source(&anciens))
+        self.reprises.retain(|chemin, _| {
+            let actuelles = sources_du_dossier(&self.elements, chemin);
+            let anciennes = sources_du_dossier(&anciens, chemin);
+            !actuelles.is_empty() && actuelles.iter().all(|source| anciennes.contains(source))
         });
         let Some(mut passage) = self.courant.take() else {
             self.depart = self.depart.min(self.elements.len().saturating_sub(1));
@@ -455,12 +456,13 @@ impl Lecteur {
     /// Place la tête de lecture dans un élément.
     pub fn aller_a(&mut self, index: usize, temps: f64) {
         self.vider();
-        if let Some(element) = self.elements.get(index) {
-            let temps = temps.clamp(0.0, element.duree);
-            self.reprises.remove(&element.id);
-            self.courant = Some(self.nouveau_passage(index, temps));
-            self.depart = index;
+        let Some(duree) = self.elements.get(index).map(|element| element.duree) else { return };
+        let temps = temps.clamp(0.0, duree);
+        if let Some(chemin) = self.elements.get(index).and_then(chemin_dossier) {
+            self.reprises.remove(&chemin);
         }
+        self.courant = Some(self.nouveau_passage(index, temps));
+        self.depart = index;
     }
 
     pub fn avancer(&mut self, dt: f64, sources: &mut impl Sources) {
@@ -563,11 +565,11 @@ impl Lecteur {
             self.retenir(&passage, sources);
         }
         if fini || reste < AVANCE {
-            // Un dossier qui se succède à lui-même ne se prépare pas d'avance : il faut d'abord
-            // savoir où il s'arrête.
-            let en_cours = (!fini && passage.vue_simple().is_none()).then_some(passage.element);
+            // Un dossier encore en cours ne prépare pas le bloc suivant du même dossier :
+            // il faut d'abord savoir où celui-ci s'arrête.
+            let bloque = (!fini).then(|| chemin_dossier(&self.elements[passage.element])).flatten();
             let suivant = (passage.element + 1) % self.elements.len();
-            self.chercher_prochain(suivant, en_cours, dt, sources);
+            self.chercher_prochain(suivant, bloque.as_deref(), dt, sources);
         }
         if !fini {
             self.courant = Some(passage);
@@ -612,11 +614,11 @@ impl Lecteur {
     }
 
     /// Ouvre le premier élément disponible à partir de `depart`, en sautant les autres.
-    /// S'arrête sans rien choisir s'il ne reste que l'élément `en_cours`.
+    /// S'arrête sans rien choisir s'il ne reste qu'un bloc du dossier `bloque`.
     fn chercher_prochain(
         &mut self,
         depart: usize,
-        en_cours: Option<usize>,
+        bloque: Option<&Path>,
         dt: f64,
         sources: &mut impl Sources,
     ) {
@@ -624,7 +626,9 @@ impl Lecteur {
         self.rappeler_camera(depart, sources);
         let mut index = self.prochain.as_ref().map_or(depart, |p| p.element);
         for _ in 0..nombre {
-            if en_cours == Some(index) {
+            if bloque.is_some_and(|chemin| {
+                chemin_dossier(&self.elements[index]).as_deref() == Some(chemin)
+            }) {
                 self.prochain = None;
                 return;
             }
@@ -666,14 +670,14 @@ impl Lecteur {
         }
     }
 
-    /// Note où un dossier s'arrête s'il n'a pas tout montré, pour continuer là à la boucle suivante.
+    /// Note où un dossier s'arrête s'il n'a pas tout montré, pour le bloc suivant du même dossier.
     fn retenir(&mut self, passage: &Passage, sources: &mut impl Sources) {
-        let id = self.elements[passage.element].id;
-        self.reprises.remove(&id);
+        let Some(chemin) = chemin_dossier(&self.elements[passage.element]) else { return };
+        self.reprises.remove(&chemin);
         if let Some(arret) = passage.arret(sources)
             && arret.montres < arret.liste.len()
         {
-            self.reprises.insert(id, Reprise { montres: 0, ..arret });
+            self.reprises.insert(chemin, Reprise { montres: 0, ..arret });
         }
     }
 
@@ -721,7 +725,7 @@ impl Lecteur {
                 courante: None,
                 suivante: None,
                 decalage: temps,
-                reprise: self.reprises.get(&element.id).cloned(),
+                reprise: self.reprises.get(&dossier.chemin).cloned(),
                 montres: 0,
             })),
         };
@@ -850,6 +854,21 @@ impl Lecteur {
             }
         }
     }
+}
+
+fn chemin_dossier(element: &Element) -> Option<PathBuf> {
+    match &element.source {
+        Source::Dossier(dossier) => Some(dossier.chemin.clone()),
+        _ => None,
+    }
+}
+
+fn sources_du_dossier(elements: &[Element], chemin: &Path) -> Vec<Source> {
+    elements
+        .iter()
+        .filter(|element| chemin_dossier(element).as_deref() == Some(chemin))
+        .map(|element| element.source.clone())
+        .collect()
 }
 
 /// Unique dans tout le programme : plusieurs lecteurs partagent les mêmes médias.
