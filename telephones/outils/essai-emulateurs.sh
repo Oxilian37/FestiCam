@@ -94,7 +94,10 @@ echo "== Réglages demandés par l'ordinateur"
 verifier reglages --secondes 8 --parcours
 
 echo "== Réglages touchés sur le téléphone"
-# Android 5.0 remplace le signe degré par « ? » dans le dump uiautomator.
+# Android 5.0 remplace chaque caractère hors ASCII par « ? » dans le dump uiautomator.
+ascii_dump() {
+  python3 -c 'import sys; print("".join(c if ord(c) < 128 else "?" for c in sys.argv[1]))' "$1"
+}
 cadre_de() {
   local xml=$1 attribut=$2
   printf '%s' "$xml" | tr '>' '\n' | grep -F "$attribut" \
@@ -129,13 +132,14 @@ toucher_vers_ecran() {
 }
 # Touche l'élément de l'écran dont un attribut a cette valeur.
 toucher() {
-  local serie=$1 attribut=$2 xml cadre x y
+  local serie=$1 attribut=$2 xml cadre x y ascii
   for _ in 1 2 3 4 5; do
     timeout 30 adb -s "$serie" shell uiautomator dump /data/local/tmp/ecran.xml >/dev/null 2>&1 || true
     xml=$(timeout 10 adb -s "$serie" shell cat /data/local/tmp/ecran.xml | tr -d '\r') || true
     cadre=$(cadre_de "$xml" "$attribut") || true
-    if [ -z "$cadre" ] && [[ "$attribut" == *°* ]]; then
-      cadre=$(cadre_de "$xml" "${attribut//°/?}") || true
+    if [ -z "$cadre" ]; then
+      ascii=$(ascii_dump "$attribut")
+      [ "$ascii" != "$attribut" ] && cadre=$(cadre_de "$xml" "$ascii") || true
     fi
     if [ -n "$cadre" ]; then
       read -r gauche haut droite bas <<<"$cadre"
