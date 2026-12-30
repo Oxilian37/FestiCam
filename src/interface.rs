@@ -139,6 +139,8 @@ struct Verification {
 }
 
 const ATTENTE_CAMERAS: Duration = Duration::from_secs(10);
+/// Texte exact du bandeau quand un téléphone branché a besoin de FestiCam Caméra plus récent.
+pub(crate) const MESSAGE_MAJ_TELEPHONE: &str = "Faut le faire !!!";
 
 pub struct Interface {
     document: Document,
@@ -172,17 +174,21 @@ pub struct Interface {
     photomaton_envoi: std::sync::mpsc::Sender<crate::photomaton::Evenement>,
     photomaton_reception: Receiver<crate::photomaton::Evenement>,
     telephones_presents: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Téléphones déjà prévenus pour une mise à jour de FestiCam Caméra, jusqu’au débranchement.
+    telephones_maj_proposes: BTreeSet<String>,
     mise_a_jour: crate::mise_a_jour::Etat,
     mise_a_jour_reception: Option<Receiver<crate::mise_a_jour::Etat>>,
     /// Installateur à lancer juste avant de quitter, après « Redémarrer pour installer ».
     installateur_mise_a_jour: Option<PathBuf>,
+    /// Au démarrage seulement : télécharger, installer et relancer sans clic.
+    mise_a_jour_auto: bool,
     dernier_tirage_photos: Option<Instant>,
     photomatons_repris: bool,
     tirage_photos: Option<Receiver<()>>,
 }
 
 impl Interface {
-    pub fn nouvelle(ctx: &egui::Context, preferences: Preferences) -> Self {
+    pub fn nouvelle(ctx: &egui::Context, preferences: Preferences, mise_a_jour_auto: bool) -> Self {
         style::installer(ctx);
         let (photomaton_envoi, photomaton_reception) = crate::photomaton::canal();
         let telephones_presents = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -216,9 +222,11 @@ impl Interface {
             photomaton_envoi,
             photomaton_reception,
             telephones_presents,
+            telephones_maj_proposes: BTreeSet::new(),
             mise_a_jour: crate::mise_a_jour::Etat::Indisponible,
             mise_a_jour_reception: Some(crate::mise_a_jour::verifier()),
             installateur_mise_a_jour: None,
+            mise_a_jour_auto: mise_a_jour_auto && crate::mise_a_jour::installation_officielle(),
             dernier_tirage_photos: None,
             photomatons_repris: false,
             tirage_photos: None,
@@ -981,7 +989,8 @@ impl Interface {
         self.suivre_manuel();
         let presents: Vec<String> =
             self.publication.telephones.iter().map(|t| t.id.clone()).collect();
-        *self.telephones_presents.lock().unwrap() = presents;
+        *self.telephones_presents.lock().unwrap() = presents.clone();
+        self.proposer_maj_telephones(&presents);
         self.reprendre_photomatons();
         self.tirer_photos_usb();
         for evenement in std::mem::take(&mut self.publication.evenements) {
@@ -990,6 +999,24 @@ impl Interface {
             }
         }
         self.reprendre_telephones();
+    }
+
+    /// Quand un téléphone branché a besoin de FestiCam Caméra plus récent, le message le propose.
+    /// L’installation n’est jamais lancée toute seule.
+    fn proposer_maj_telephones(&mut self, presents: &[String]) {
+        self.telephones_maj_proposes.retain(|id| presents.iter().any(|present| present == id));
+        let besoin = self.publication.telephones.iter().any(|telephone| {
+            telephone.mise_a_jour && !self.telephones_maj_proposes.contains(&telephone.id)
+        });
+        if !besoin {
+            return;
+        }
+        for telephone in &self.publication.telephones {
+            if telephone.mise_a_jour {
+                self.telephones_maj_proposes.insert(telephone.id.clone());
+            }
+        }
+        self.message(MESSAGE_MAJ_TELEPHONE, None);
     }
 
     /// Redonne à chaque téléphone revenu ses réglages retenus, ou retient ceux qu'il annonce.
@@ -1145,7 +1172,7 @@ impl Interface {
         self.recevoir_imports();
         self.suivre_photomaton();
         self.suivre_mise_a_jour();
-        if self.mise_a_jour_reception.is_some() {
+        if self.mise_a_jour_reception.is_some() || self.mise_a_jour_auto {
             ui.ctx().request_repaint();
         }
         self.vignettes.recevoir(ui.ctx());
@@ -1458,32 +1485,54 @@ impl Interface {
     }
 
     fn suivre_mise_a_jour(&mut self) {
-        let Some(reception) = &self.mise_a_jour_reception else { return };
-        loop {
-            match reception.try_recv() {
-                Ok(etat) => self.mise_a_jour = etat,
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.mise_a_jour_reception = None;
-                    break;
+        if let Some(reception) = &self.mise_a_jour_reception {
+            loop {
+                match reception.try_recv() {
+                    Ok(etat) => self.mise_a_jour = etat,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.mise_a_jour_reception = None;
+                        break;
+                    }
                 }
             }
+        }
+        self.avancer_mise_a_jour_auto();
+    }
+
+    /// Au démarrage seulement : s’il existe une publication plus récente, l’installer et relancer.
+    fn avancer_mise_a_jour_auto(&mut self) {
+        if !self.mise_a_jour_auto {
+            return;
+        }
+        match self.mise_a_jour.clone() {
+            crate::mise_a_jour::Etat::Disponible { fichier, url, .. } => {
+                self.demarrer_telechargement(fichier, url);
+            }
+            crate::mise_a_jour::Etat::Prete { chemin } => {
+                self.mise_a_jour_auto = false;
+                match crate::mise_a_jour::installer_et_relancer(&chemin) {
+                    Ok(()) => self.actions.push(Action::Quitter),
+                    Err(erreur) => self.message(&erreur, None),
+                }
+            }
+            crate::mise_a_jour::Etat::AJour | crate::mise_a_jour::Etat::Indisponible
+                if self.mise_a_jour_reception.is_none() =>
+            {
+                self.mise_a_jour_auto = false;
+            }
+            _ => {}
         }
     }
 
     pub(super) fn ouvrir_mise_a_jour(&mut self) {
         self.modale = Some(modales::Modale::MiseAJour);
-        match &self.mise_a_jour {
-            crate::mise_a_jour::Etat::Disponible { fichier, url, .. } => {
-                self.demarrer_telechargement(fichier.clone(), url.clone());
-            }
-            crate::mise_a_jour::Etat::Prete { .. } => self.redemarrer_pour_installer(),
+        if matches!(
+            self.mise_a_jour,
             crate::mise_a_jour::Etat::AJour | crate::mise_a_jour::Etat::Indisponible
-                if self.mise_a_jour_reception.is_none() =>
-            {
-                self.mise_a_jour_reception = Some(crate::mise_a_jour::verifier());
-            }
-            _ => {}
+        ) && self.mise_a_jour_reception.is_none()
+        {
+            self.mise_a_jour_reception = Some(crate::mise_a_jour::verifier());
         }
     }
 
@@ -1603,5 +1652,10 @@ mod tests {
         assert_eq!(nom_fichier_modele("  "), None);
         assert_eq!(nom_fichier_modele("../ailleurs"), None);
         assert_eq!(nom_fichier_modele("a/b"), None);
+    }
+
+    #[test]
+    fn message_maj_telephone_est_exact() {
+        assert_eq!(MESSAGE_MAJ_TELEPHONE, "Faut le faire !!!");
     }
 }

@@ -54,7 +54,7 @@ impl ApplicationHandler for Lancement {
         if self.application.is_some() {
             return;
         }
-        match Application::ouvrir(boucle) {
+        match Application::ouvrir(boucle, self.verification.is_none()) {
             Ok(mut application) => {
                 if let Some(modele) = &self.modele {
                     application.interface.ouvrir(modele);
@@ -163,7 +163,7 @@ fn nommer(attributs: WindowAttributes) -> WindowAttributes {
 }
 
 impl Application {
-    fn ouvrir(boucle: &ActiveEventLoop) -> Result<Self> {
+    fn ouvrir(boucle: &ActiveEventLoop, mise_a_jour_auto: bool) -> Result<Self> {
         #[cfg(target_os = "linux")]
         ecrans::suivre_branchements(boucle);
         let preferences = Preferences::charger();
@@ -195,7 +195,7 @@ impl Application {
             Some(gpu.device.limits().max_texture_dimension_2d as usize),
         );
         let rendu = egui_wgpu::Renderer::new(&gpu.device, sortie.config.format, Default::default());
-        let mut interface = Interface::nouvelle(&contexte, preferences);
+        let mut interface = Interface::nouvelle(&contexte, preferences, mise_a_jour_auto);
         if let Err(erreur) = crate::medias::ffmpeg::version() {
             log::error!("FFmpeg : {erreur:#}");
             interface.prevenir("FFmpeg est introuvable : ni caméra ni vidéo ne peuvent être lues.");

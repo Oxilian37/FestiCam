@@ -32,9 +32,10 @@ Quand vous ne vous servez plus du téléphone comme caméra, vous pouvez le dés
 
 ## Mise à jour
 
-Quand le téléphone est branché et que FestiCam a une version plus récente, FestiCam propose la
-mise à jour. Acceptez-la sur l'ordinateur, puis confirmez l'installation sur le téléphone. La
-nouvelle version s'installe par-dessus l'ancienne.
+Quand le téléphone est branché et que FestiCam a une version plus récente, le bandeau affiche
+« Faut le faire !!! ». L’installation n’est pas automatique : ouvrez « Webcam téléphone »,
+acceptez la mise à jour, puis confirmez-la sur le téléphone. La nouvelle version s'installe
+par-dessus l'ancienne.
 
 Tant que la clé de signature définitive n'est pas en place, Android refuse cette mise à jour :
 désinstallez d'abord l'application, puis réinstallez-la comme ci-dessus.
